@@ -260,6 +260,7 @@
             alert_reason: { type: 'STRING' },
             start: { type: 'NUMBER' },
             end: { type: 'NUMBER' },
+            turn: { type: 'INTEGER' },
           },
           required: ['speaker', 'kind', 'text'],
         },
@@ -281,13 +282,13 @@
       'Earlier audio parts, if any, are REFERENCE VOICE SAMPLES of already-known speakers. Never caption them — use them only to recognise who is speaking in the NEW CLIP.',
       '',
       'Do this:',
-      '1. Transcribe every clearly intelligible utterance in the NEW CLIP (only the last audio) verbatim in its ORIGINAL language, one item per sentence or turn.',
+      '1. Transcribe every clearly intelligible utterance in the NEW CLIP (only the last audio) verbatim in its ORIGINAL language, one item per sentence or turn. "text" must be exactly what was said in the language it was said in — never translate "text".',
       '   Precision over recall: if you are not confident what was said, omit it. Never turn noise, horns, music or breathing into words. If nothing is intelligible return "items": [].',
       '2. Speaker diarization: give each utterance a speaker id 1, 2 or 3 (the 3 most prominent voices). Use 4 for any additional voices.',
       '   Keep ids CONSISTENT: compare each voice with the reference samples and the known-speaker descriptions (pitch, gender presentation, age, timbre, accent, language). Same voice = same id, even many clips later.',
       `   A new voice gets the lowest free id. Return "speakers" with a short trait description in ${target} for every id you used (max 6 words, e.g. pitch, gender presentation, language).`,
       `3. Translation: if an utterance is not in ${target}, put a natural ${target} translation in "translation"; otherwise "translation": "".`,
-      `4. Important non-speech sounds (siren, car horn, alarm, doorbell/knock, dog barking, baby crying, glass breaking, shouting, announcement chime) → kind "sound", speaker 0, text = very short description in ${target}. Ignore music and steady background noise.`,
+      `4. Important non-speech sounds (siren, car horn, alarm, doorbell/knock, dog barking, baby crying, glass breaking, shouting, announcement chime) → kind "sound", speaker 0, text = very short description in ${target}. Only report a sound you can clearly identify; steady hiss, hum, rumble, crowd murmur, music and background noise are NOT sounds to report (never call noise an alarm).`,
       `5. "alert": true ONLY when the words themselves clearly say the listener is in danger or being cheated (e.g. "he is ripping you off", "watch out", "thief", "fire", a threat) or for emergency sounds (siren, alarm, glass breaking). A price, a greeting, "hey" or a raised voice alone is NOT an alert. "alert_reason": one short sentence in ${target}.`,
       '6. "lang": BCP-47 code of the utterance (e.g. ko, en, ja). "start"/"end": seconds from the beginning of the NEW CLIP. Keep items in spoken order.',
       '',
@@ -298,7 +299,40 @@
     ].join('\n');
   }
 
+  /** 차례(turn) 모드: 사람 구분은 휴대폰의 화자 인식 모델이 이미 끝냈고, Gemini는 받아쓰기·번역만 */
+  function buildTurnPrompt(opts) {
+    const target = opts.targetName || 'English';
+    const n = (opts.turns || []).length;
+    const spoken = opts.spokenName ? `Most people around probably speak ${opts.spokenName}, but other languages may appear.` : 'Detect the spoken language(s) automatically.';
+    return [
+      'You are the live caption engine of an app for deaf / hard-of-hearing people and travelers.',
+      `Below are ${n} consecutive audio TURN${n > 1 ? 's' : ''} recorded by a phone microphone in a real place. Speaker identity is already handled by the app — do not guess speakers.`,
+      '',
+      'Do this for every TURN:',
+      '1. Transcribe every clearly intelligible sentence verbatim in its ORIGINAL language. "text" must be exactly what was said, in the language it was said in — never translate "text".',
+      '   Precision over recall: if you are not confident what was said, omit it. Never turn noise, horns, music or breathing into words. Caption only what is audible; do not continue or guess the conversation.',
+      '2. "turn": the TURN number the sentence belongs to (1-based). "speaker": 1 (ignored).',
+      `3. Translation: if the sentence is not in ${target}, put a natural ${target} translation in "translation"; otherwise "translation": "".`,
+      `4. Important non-speech sounds (siren, car horn, alarm, doorbell/knock, dog barking, baby crying, glass breaking, shouting, announcement chime) → kind "sound", speaker 0, text = very short description in ${target}. Only report a sound you can clearly identify; steady hiss, hum, rumble, crowd murmur, music and background noise are NOT sounds to report (never call noise an alarm).`,
+      `5. "alert": true ONLY when the words themselves clearly say the listener is in danger or being cheated (e.g. "he is ripping you off", "watch out", "thief", "fire", a threat) or for emergency sounds (siren, alarm, glass breaking). A price, a greeting, "hey" or a raised voice alone is NOT an alert. "alert_reason": one short sentence in ${target}.`,
+      '6. "lang": BCP-47 code (e.g. ko, en, ja). Keep items in spoken order. If nothing is intelligible return "items": [].',
+      '',
+      spoken,
+    ].join('\n');
+  }
+
   function buildRequest(wavBase64, opts) {
+    if (opts && Array.isArray(opts.turns) && opts.turns.length) {
+      const parts = [{ text: buildTurnPrompt(opts) }];
+      opts.turns.forEach((t, i) => {
+        parts.push({ text: `TURN ${i + 1}:` });
+        parts.push({ inline_data: { mime_type: 'audio/wav', data: t.b64 } });
+      });
+      return {
+        contents: [{ role: 'user', parts }],
+        generationConfig: { responseMimeType: 'application/json', responseSchema: RESPONSE_SCHEMA, maxOutputTokens: 2048 },
+      };
+    }
     // 목소리 샘플은 '앞선 대화 턴'으로 분리해서 보냄 — 같은 턴에 넣으면 AI가 샘플까지 받아쓰는 문제 확인됨
     const contents = [];
     const refList = (opts && opts.refs) || [];
@@ -341,14 +375,19 @@
   }
 
   /** Gemini 응답 → 화면에 띄울 풍선 목록 (잘못된 값은 걸러냄) */
-  function parseResult(apiJson) {
+  function parseResult(apiJson, turns) {
     const parts = (((apiJson || {}).candidates || [])[0] || {}).content;
     const text = ((parts && parts.parts) || []).map((p) => p.text || '').join('');
     const data = extractJson(text) || {};
     const items = (Array.isArray(data.items) ? data.items : [])
       .map((it) => {
         const kind = it && it.kind === 'sound' ? 'sound' : 'speech';
-        const speaker = kind === 'sound' ? 0 : clampSpeaker(it.speaker || 1) || 1;
+        let speaker = kind === 'sound' ? 0 : clampSpeaker(it.speaker || 1) || 1;
+        let turnIndex = -1;
+        if (turns && turns.length) { // 차례 모드: 사람 번호는 화자 인식 모델이 정한 값
+          turnIndex = Math.min(turns.length - 1, Math.max(0, (Number(it && it.turn) || 1) - 1));
+          if (kind === 'speech') speaker = clampSpeaker(turns[turnIndex].speaker) || 4;
+        }
         const t = cleanText(it && it.text);
         const tr = cleanText(it && it.translation);
         return {
@@ -362,6 +401,7 @@
           alertReason: String((it && it.alert_reason) || '').trim(),
           start: Number(it && it.start),
           end: Number(it && it.end),
+          turnIndex,
         };
       })
       .filter((it) => it.text);
@@ -393,6 +433,6 @@
   return {
     TARGET_RATE, SHAPES, SHAPE_SYMBOL, RESPONSE_SCHEMA,
     downsample, encodeWav, bytesToBase64, rms, Segmenter, SpeakerBook, VoiceRefs, clampSpeaker,
-    buildPrompt, buildRequest, parseResult, extractJson, apiUrl, OrderedQueue, cleanText, Dedupe, similarity,
+    buildPrompt, buildTurnPrompt, buildRequest, parseResult, extractJson, apiUrl, OrderedQueue, cleanText, Dedupe, similarity,
   };
 });

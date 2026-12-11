@@ -1,0 +1,3 @@
+Speaker model: 3D-Speaker CAM++ (iic/speech_campplus_sv_zh_en_16k-common_advanced), Apache-2.0, https://github.com/modelscope/3D-Speaker
+ONNX export: https://huggingface.co/csukuangfj/speaker-embedding-models (sherpa-onnx)
+Quantized to int8 (dynamic, QUInt8) for SoundBubble.

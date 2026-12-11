@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://generativelanguage.googleapis.com; media-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://generativelanguage.googleapis.com; media-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <meta name="theme-color" content="#0a1530" />
   <meta name="description" content="주변 사람들의 말소리를 화자별 풍선 자막으로 보여주고 내 언어로 번역해 주는 앱" />
   <title>소리풍선 SoundBubble</title>
@@ -86,7 +86,22 @@
     </div>
   </section>
 
+  <!-- 풍선을 누르면: 누가 말했는지 고치기 -->
+  <section id="whoSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="whoTitle" hidden>
+    <div class="sheet-card who-card">
+      <h2 id="whoTitle" data-i18n="whoAsk">누가 말했나요?</h2>
+      <div class="who-grid">
+        <button type="button" class="who-btn c1" data-who="1">● 1</button>
+        <button type="button" class="who-btn c2" data-who="2">▲ 2</button>
+        <button type="button" class="who-btn c3" data-who="3">■ 3</button>
+        <button type="button" class="who-btn c4" data-who="4">◆ <span data-i18n="other">그 외</span></button>
+      </div>
+      <div class="sheet-actions"><button id="whoCancel" class="ghost" type="button" data-i18n="cancel">취소</button></div>
+    </div>
+  </section>
+
   <script src="core.js"></script>
+  <script src="diarize.js"></script>
   <script src="langs.js"></script>
   <script src="app.js"></script>
 </body>

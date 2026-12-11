@@ -107,3 +107,10 @@ body[data-state="listening"] .mic .ring { border-color: rgba(255, 255, 255, 0.55
 .ghost { border: 1px solid var(--line); background: transparent; }
 .ghost.danger { color: #ffb4bd; }
 .msg { min-height: 18px; color: #ffc4ca; font-size: 13px; margin: 8px 0 0; }
+
+/* 누가 말했나요? (풍선 사람 고치기) */
+.who-card h2 { font-size: 16px; }
+.who-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+.who-btn { border: 2px solid currentColor; background: rgba(0, 0, 0, 0.25); border-radius: 14px; padding: 14px 4px; font-size: 16px; font-weight: 800; }
+.bubble[role="button"] { cursor: pointer; }
+.bubble[role="button"]:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }

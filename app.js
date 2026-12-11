@@ -25,7 +25,8 @@
       needHttps: '마이크는 https 주소에서만 켜져요.', keyBad: 'API 키가 맞지 않아요. 설정에서 키를 확인해 주세요.',
       quota: '무료 사용량이 잠시 꽉 찼어요. 몇 초 뒤 자동으로 다시 시도해요.', netErr: '인터넷 연결이 불안정해요. 다시 시도하는 중…',
       listening: '듣는 중… 말소리가 나면 풍선이 떠올라요', demoOn: '예시 장면: 해외에서 택시를 타려는 순간',
-      wait: '변환 중…', unsupported: '이 브라우저는 마이크 녹음을 지원하지 않아요. 최신 크롬·사파리를 써 주세요.',
+      wait: '변환 중…', voiceLoading: '목소리 구분 모델 준비 중… (처음 한 번 약 23MB 내려받기)', voiceReady: '목소리 구분 준비 완료 — 사람마다 다른 풍선으로 나눠요',
+      voiceFail: '이 기기에서는 목소리 구분 모델을 못 써서 AI 추정으로 구분해요 (정확도 낮음)', whoAsk: '누가 말했나요? (고치면 다음부터 더 정확해져요)', other: '그 외', cancel: '취소', unsupported: '이 브라우저는 마이크 녹음을 지원하지 않아요. 최신 크롬·사파리를 써 주세요.',
     },
     en: {
       appName: 'SoundBubble', settings: 'Settings', start: 'Listen', stop: 'Stop', clear: 'Clear', demo: 'Demo',
@@ -45,7 +46,8 @@
       needHttps: 'The microphone only works on an https address.', keyBad: 'The API key was rejected. Please check it in Settings.',
       quota: 'Free quota is busy. Retrying automatically in a few seconds.', netErr: 'Connection is unstable. Retrying…',
       listening: 'Listening… bubbles appear when someone talks', demoOn: 'Demo: about to take a taxi abroad',
-      wait: 'Transcribing…', unsupported: 'This browser cannot record audio. Please use a recent Chrome or Safari.',
+      wait: 'Transcribing…', voiceLoading: 'Preparing voice separation… (one-time ~23 MB download)', voiceReady: 'Voice separation ready — each person gets their own bubble',
+      voiceFail: 'Voice model unavailable on this device — using AI guessing instead (less accurate)', whoAsk: 'Who said this? (corrections improve the next bubbles)', other: 'Other', cancel: 'Cancel', unsupported: 'This browser cannot record audio. Please use a recent Chrome or Safari.',
     },
   };
   const uiLang = /^ko/i.test(navigator.language) ? 'ko' : 'en';
@@ -160,9 +162,34 @@
       b.append(w);
       if (S.vibrate && navigator.vibrate) navigator.vibrate([180, 80, 180]);
     }
+    if (it.kind === 'speech') {
+      b.dataset.speaker = String(it.speaker);
+      if (it.emb) bubbleEmb.set(b, it.emb);
+      b.tabIndex = 0;
+      b.setAttribute('role', 'button');
+      b.addEventListener('click', () => openWho(b));
+    }
     stage.append(b);
     const all = stage.querySelectorAll('.bubble');
     if (all.length > 30) all[0].remove();
+  }
+
+  const bubbleEmb = new WeakMap();
+  let whoTarget = null;
+  function openWho(b) {
+    whoTarget = b;
+    $('whoSheet').hidden = false;
+  }
+  function setBubbleSpeaker(b, to) {
+    const from = Number(b.dataset.speaker);
+    if (from === to) return;
+    diarizer.correct(bubbleEmb.get(b), from, to);
+    b.classList.remove(`sp${from}`); b.classList.add(`sp${to}`);
+    b.dataset.speaker = String(to);
+    b.querySelector('.badge').textContent = C.SHAPE_SYMBOL[C.SHAPES[to]];
+    b.querySelector('.who .nm').textContent = speakerName(to);
+    seen.add(to);
+    renderLegend();
   }
 
   function renderResult(res) {
@@ -240,17 +267,103 @@
     };
   }
 
-  async function transcribe(seg, ticket, attempt) {
-    const pcm = C.downsample(seg.samples, seg.rate, C.TARGET_RATE);
+  // ── 목소리로 사람 구분 (휴대폰 안 화자 인식 모델) ──
+  const voice = { worker: null, ready: false, failed: false, waiters: [], pending: new Map(), seq: 0 };
+  const diarizer = new SBDiarize.Diarizer({ threshold: 0.33 }); // 소음 10dB 실험 기준 최적값
+  let lastSpeaker = 0;
+
+  function initVoice() {
+    if (voice.worker || voice.failed) return;
+    try {
+      voice.worker = new Worker('speaker-worker.js', { type: 'module' });
+    } catch (e) { voiceFailed(e); return; }
+    notice(T('voiceLoading'), false);
+    const timer = setTimeout(() => { if (!voice.ready) voiceFailed(new Error('timeout')); }, 90000);
+    voice.worker.onmessage = (ev) => {
+      const m = ev.data || {};
+      if (m.type === 'ready') {
+        clearTimeout(timer);
+        voice.ready = true;
+        voice.waiters.splice(0).forEach((f) => f(true));
+        notice(T('voiceReady'), false, 3500);
+      } else if (m.type === 'embedded' || m.type === 'error') {
+        const p = voice.pending.get(m.id);
+        if (p) { voice.pending.delete(m.id); m.type === 'error' ? p.reject(new Error(m.message)) : p.resolve(m.windows); }
+        else if (m.type === 'error' && !voice.ready) { clearTimeout(timer); voiceFailed(new Error(m.message)); }
+      }
+    };
+    voice.worker.onerror = (e) => { if (!voice.ready) { clearTimeout(timer); voiceFailed(e); } };
+    voice.worker.postMessage({ type: 'init' });
+  }
+
+  function voiceFailed(e) {
+    voice.failed = true;
+    voice.waiters.splice(0).forEach((f) => f(false));
+    try { if (voice.worker) voice.worker.terminate(); } catch (x) { /* 무시 */ }
+    voice.worker = null;
+    notice(T('voiceFail'), false, 6000);
+    debugLog.push({ voiceError: String((e && e.message) || e) });
+  }
+
+  function voiceUsable() {
+    if (voice.ready) return Promise.resolve(true);
+    if (voice.failed || !voice.worker) return Promise.resolve(false);
+    return new Promise((r) => voice.waiters.push(r));
+  }
+
+  function embedWindows(pcm, windows) {
+    const id = ++voice.seq;
+    return new Promise((resolve, reject) => {
+      voice.pending.set(id, { resolve, reject });
+      const copy = pcm.slice();
+      voice.worker.postMessage({ type: 'embed', id, pcm: copy, windows }, [copy.buffer]);
+    });
+  }
+
+  /** 구간 → 사람별 차례 [{start,end,speaker,emb}] (모델을 못 쓰면 null → Gemini가 사람 구분) */
+  async function diarize(pcm) {
+    if (!(await voiceUsable())) return null;
+    const secs = pcm.length / C.TARGET_RATE;
+    const wins = SBDiarize.planWindows(secs);
+    if (!wins.length) { // 너무 짧은 말: 직전 사람으로
+      return [{ start: 0, end: secs, speaker: lastSpeaker || 1, emb: null }];
+    }
+    try {
+      const embs = await embedWindows(pcm, wins);
+      const turns = diarizer.turns(embs);
+      if (turns.length) lastSpeaker = turns[turns.length - 1].speaker;
+      return turns.length ? turns : null;
+    } catch (e) {
+      debugLog.push({ embedError: String(e.message || e) });
+      return null;
+    }
+  }
+
+  async function transcribe(seg, ticket, attempt, prepared) {
+    const pcm = prepared ? prepared.pcm : C.downsample(seg.samples, seg.rate, C.TARGET_RATE);
+    const turns = prepared ? prepared.turns : await diarize(pcm);
     const b64 = C.bytesToBase64(C.encodeWav(pcm, C.TARGET_RATE));
     try {
       const wait = backoffUntil - Date.now();
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-      const json = await callGemini(C.buildRequest(b64, opts()));
-      const res = C.parseResult(json);
-      debugLog.push({ t: Math.round(performance.now()), sec: Math.round(seg.seconds * 10) / 10, refs: Object.keys(refs.refs).join(','), items: res.items.map((i) => `${i.speaker}:${i.text}`) });
+      const o = opts();
+      if (turns) {
+        o.turns = turns.map((t) => ({ speaker: t.speaker, b64: C.bytesToBase64(C.encodeWav(SBDiarize.sliceTurn(pcm, t), C.TARGET_RATE)) }));
+        o.refs = [];
+      }
+      const json = await callGemini(C.buildRequest(b64, o));
+      const res = C.parseResult(json, turns);
+      if (turns) {
+        res.items.forEach((it) => { it.emb = it.turnIndex >= 0 ? turns[it.turnIndex].emb : null; });
+        diarizer.commit(turns, turns.map((t, i) => res.items.some((it) => it.kind === 'speech' && it.turnIndex === i)));
+        // 소음뿐이던 차례로 생긴 임시 사람은 지워졌으므로, 직전 사람 기억도 실제 말한 사람으로
+        const spoke = res.items.filter((it) => it.kind === 'speech');
+        if (spoke.length) lastSpeaker = spoke[spoke.length - 1].speaker;
+      }
+      debugLog.push({ t: Math.round(performance.now()), sec: Math.round(seg.seconds * 10) / 10, mode: turns ? 'voice' : 'gemini',
+        turns: turns ? turns.map((x) => `${x.speaker}@${x.start.toFixed(1)}-${x.end.toFixed(1)}`) : [], items: res.items.map((i) => `${i.speaker}:${i.text}`) });
       if (debugLog.length > 60) debugLog.shift();
-      refs.learn(res.items, pcm);
+      if (!turns) refs.learn(res.items, pcm);
       queue.resolve(ticket, res);
       if (!$('notice').classList.contains('err')) notice('', false);
     } catch (e) {
@@ -264,8 +377,9 @@
       if ((e.kind === 'quota' || e.kind === 'net') && attempt < 2) {
         backoffUntil = Date.now() + 4000 * (attempt + 1);
         notice(T(e.kind === 'quota' ? 'quota' : 'netErr'), false, 6000);
-        return transcribe(seg, ticket, attempt + 1);
+        return transcribe(seg, ticket, attempt + 1, { pcm, turns });
       }
+      if (turns) diarizer.commit(turns, turns.map(() => false)); // 실패한 구간의 임시 사람은 정리
       queue.resolve(ticket, null);
       notice(T('netErr'), true, 6000);
     }
@@ -275,7 +389,7 @@
     while (inflight < 2 && waiting.length) {
       const job = waiting.shift();
       inflight++;
-      transcribe(job.seg, job.ticket, 0).finally(() => { inflight--; pump(); });
+      transcribe(job.seg, job.ticket, 0, null).finally(() => { inflight--; pump(); });
     }
   }
 
@@ -288,6 +402,7 @@
   // ── 마이크 ──
   async function start() {
     if (!S.key) { openWelcome(T('needKey')); return; }
+    initVoice();
     if (!window.isSecureContext) { notice(T('needHttps'), true); return; }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.AudioWorkletNode) { notice(T('unsupported'), true); return; }
     let stream;
@@ -366,7 +481,7 @@
   function clearAll() {
     document.querySelectorAll('.bubble').forEach((b) => b.remove());
     $('emptyHint').hidden = false;
-    book.reset(); refs.reset(); dedupe.reset(); seen.clear(); Object.keys(names).forEach((k) => delete names[k]);
+    book.reset(); refs.reset(); dedupe.reset(); diarizer.reset(); lastSpeaker = 0; seen.clear(); Object.keys(names).forEach((k) => delete names[k]);
     renderLegend();
   }
 
@@ -402,6 +517,11 @@
     save(); refreshChrome(); $('settings').hidden = true;
   });
   $('sForget').addEventListener('click', () => { S.key = ''; $('sKey').value = ''; store.del('key'); });
+  document.querySelectorAll('#whoSheet [data-who]').forEach((btn) => btn.addEventListener('click', () => {
+    if (whoTarget) setBubbleSpeaker(whoTarget, Number(btn.dataset.who));
+    whoTarget = null; $('whoSheet').hidden = true;
+  }));
+  $('whoCancel').addEventListener('click', () => { whoTarget = null; $('whoSheet').hidden = true; });
   $('settingsBtn').addEventListener('click', openSettings);
   $('langChip').addEventListener('click', openSettings);
   $('micBtn').addEventListener('click', () => (audio ? stop() : start()));
@@ -415,5 +535,5 @@
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
   // 자동 테스트용 (화면 상태 확인)
-  window.__SB = { S, book, refs, debugLog, names, seen, get listening() { return !!audio; }, renderResult, start, stop };
+  window.__SB = { S, book, refs, debugLog, diarizer, voice, names, seen, get listening() { return !!audio; }, renderResult, start, stop };
 })();
