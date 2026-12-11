@@ -565,7 +565,55 @@
   };
   function ttsLocale(code) { return TTS_LOCALE[code] || code; }
 
+  // ── 대화 요약 ─────────────────────────────────────────
+  /** lines: [{who, text, translation, kind, alert}] → Gemini 요약 요청 (텍스트만, 소리 파일 없음) */
+  function buildSummaryRequest(lines, targetName, minutes) {
+    const log = (lines || []).slice(-120).map((l) => {
+      if (l.kind === 'sound') return `[sound] ${l.text}`;
+      const tr = l.translation ? ` (${l.translation})` : '';
+      return `${l.who}: ${l.text}${tr}${l.alert ? ' [WARNING]' : ''}`;
+    }).join('\n');
+    return {
+      contents: [{ role: 'user', parts: [{ text: [
+        `Below is the live caption log of the last ${minutes} minute(s) around a deaf / hard-of-hearing person (or a traveler) who is joining the conversation late.`,
+        `Write in ${targetName}. Use ONLY what is in the log — never invent or guess.`,
+        '"points": at most 3 very short sentences: what the conversation is about and what is happening now. Mention people by their label.',
+        '"important": short items the listener must not miss — questions asked to the listener, times, places, prices, numbers, instructions, warnings. [] if none.',
+        '',
+        'LOG:',
+        log || '(empty)',
+      ].join('\n') }] }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: 'OBJECT',
+          properties: {
+            points: { type: 'ARRAY', items: { type: 'STRING' } },
+            important: { type: 'ARRAY', items: { type: 'STRING' } },
+          },
+          required: ['points', 'important'],
+        },
+        maxOutputTokens: 1024,
+      },
+    };
+  }
+
+  function parseSummary(apiJson) {
+    const parts = (((apiJson || {}).candidates || [])[0] || {}).content;
+    const text = ((parts && parts.parts) || []).map((p) => p.text || '').join('');
+    const data = extractJson(text) || {};
+    const clean = (a, n) => (Array.isArray(a) ? a : []).map((x) => cleanText(x)).filter(Boolean).slice(0, n);
+    return { points: clean(data.points, 3), important: clean(data.important, 6) };
+  }
+
+  /** 기록에서 최근 N분만 (기록: [{t, ...}]) */
+  function recentLines(log, minutes, now) {
+    const from = (now == null ? Date.now() : now) - minutes * 60000;
+    return (log || []).filter((l) => l.t >= from);
+  }
+
   return {
+    buildSummaryRequest, parseSummary, recentLines,
     parseNames, mentionsName, guessCurrency, cleanPrices, convert, formatMoney, CURRENCIES,
     buildTranslateRequest, parseTranslate, ttsLocale,
     TARGET_RATE, SHAPES, SHAPE_SYMBOL, RESPONSE_SCHEMA,

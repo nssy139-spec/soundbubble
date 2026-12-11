@@ -155,3 +155,14 @@ body[data-state="listening"] .mic .ring { border-color: rgba(255, 255, 255, 0.55
 .big-show[hidden] { display: none; }
 .big-text { font-size: clamp(30px, 9vw, 72px); font-weight: 900; line-height: 1.3; text-align: center; overflow-wrap: anywhere; }
 .big-hint { position: absolute; bottom: calc(20px + env(safe-area-inset-bottom)); font-size: 14px; color: #555; }
+
+/* ④ 요약 */
+.sum-chip { flex: 0 0 auto; }
+.seg-btns { display: flex; gap: 6px; margin: 6px 0 12px; }
+.seg-btns button { flex: 1; padding: 9px 4px; border-radius: 12px; border: 1px solid var(--line); background: transparent; font-size: 13.5px; font-weight: 700; }
+.seg-btns button.on { background: #2f7cf6; border-color: #2f7cf6; color: #fff; }
+.sum-points { margin: 0; padding-left: 20px; font-size: 18px; line-height: 1.55; font-weight: 650; }
+.sum-points li { margin-bottom: 8px; }
+.sum-imp { margin-top: 10px; padding: 10px 12px; border-radius: 14px; background: rgba(255, 216, 77, 0.12); border: 1px solid rgba(255, 216, 77, 0.5); color: #ffe9a8; }
+.sum-imp[hidden] { display: none; }
+.sum-imp ul { margin: 6px 0 0; padding-left: 20px; font-size: 16px; line-height: 1.5; }

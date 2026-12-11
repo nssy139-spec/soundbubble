@@ -26,6 +26,8 @@
       quota: '무료 사용량이 잠시 꽉 찼어요. 몇 초 뒤 자동으로 다시 시도해요.', netErr: '인터넷 연결이 불안정해요. 다시 시도하는 중…',
       listening: '듣는 중… 말소리가 나면 풍선이 떠올라요', demoOn: '예시 장면: 해외에서 택시를 타려는 순간',
       wait: '글자로 바꾸는 중', speaking: '말하는 중…',
+      summary: '요약', sumTitle: '방금 무슨 얘기 했어?', sum1: '최근 1분', sum3: '최근 3분', sumAll: '전체 (10분)', sumImportant: '꼭 알아야 할 것',
+      sumAgain: '다시 요약', summarizing: '요약하는 중…', sumEmpty: '아직 요약할 대화가 없어요.',
       calledYou: '누가 나를 부르고 있어요!', reply: '대답하기', replyTitle: '글로 쓰면 현지어 소리로 말해 줘요', replyLang: '말할 언어',
       replyPh: '할 말을 쓰세요 (예: 공항까지 얼마예요?)', speak: '🔊 번역해서 말하기', again: '🔁 다시 듣기', bigShow: '🖥️ 크게 보여주기',
       translating: '번역하는 중…', noVoice: '이 휴대폰에 그 언어 목소리가 없어 기본 목소리로 읽어요. 화면을 크게 보여주세요.', noTts: '이 브라우저는 소리 읽기를 지원하지 않아요. 화면을 크게 보여주세요.',
@@ -51,6 +53,8 @@
       quota: 'Free quota is busy. Retrying automatically in a few seconds.', netErr: 'Connection is unstable. Retrying…',
       listening: 'Listening… bubbles appear when someone talks', demoOn: 'Demo: about to take a taxi abroad',
       wait: 'transcribing', speaking: 'Someone is talking…',
+      summary: 'Summary', sumTitle: 'What did I miss?', sum1: 'Last 1 min', sum3: 'Last 3 min', sumAll: 'All (10 min)', sumImportant: "Don't miss",
+      sumAgain: 'Summarize again', summarizing: 'Summarizing…', sumEmpty: 'Nothing to summarize yet.',
       calledYou: 'Someone is calling you!', reply: 'Reply', replyTitle: 'Type it and I will say it in the local language', replyLang: 'Speak in',
       replyPh: 'Type what you want to say', speak: '🔊 Translate & speak', again: '🔁 Play again', bigShow: '🖥️ Show big',
       translating: 'Translating…', noVoice: 'No voice for that language on this phone — using the default voice. Show the screen instead.', noTts: 'This browser cannot speak text. Show the screen instead.',
@@ -211,6 +215,7 @@
 
   function renderResult(res, pendings) {
     res = { ...res, items: dedupe.filter(res.items) };
+    logItems(res.items);
     book.update(res);
     const anchor = (pendings || []).find((p) => p && p.isConnected) || null;
     res.items.forEach((it) => { if (it.kind === 'speech') seen.add(it.speaker); });
@@ -596,7 +601,7 @@
   function clearAll() {
     document.querySelectorAll('.bubble').forEach((b) => b.remove());
     $('emptyHint').hidden = false;
-    book.reset(); refs.reset(); dedupe.reset(); diarizer.reset(); lastSpeaker = 0; seen.clear(); jobs.length = 0; livePh = null; Object.keys(names).forEach((k) => delete names[k]);
+    book.reset(); refs.reset(); dedupe.reset(); diarizer.reset(); lastSpeaker = 0; seen.clear(); jobs.length = 0; livePh = null; transcript.length = 0; Object.keys(names).forEach((k) => delete names[k]);
     renderLegend();
   }
 
@@ -750,6 +755,45 @@
     $('bigShow').hidden = false;
   }
 
+  // ── ④ 대화 요약 ──
+  // 기록은 메모리에만 (최대 10분, 지우기·앱 닫기 시 사라짐). 사람 이름은 요약할 때 붙임 (나중에 이름을 바꿔도 반영)
+  const transcript = [];
+  const LOG_MINUTES = 10;
+  function logItems(items) {
+    const now = Date.now();
+    items.forEach((it) => transcript.push({ t: now, kind: it.kind, speaker: it.speaker, text: it.text, translation: it.translation, alert: it.alert }));
+    while (transcript.length && now - transcript[0].t > LOG_MINUTES * 60000) transcript.shift();
+  }
+
+  let sumMinutes = 3;
+  function openSummary() {
+    $('summary').hidden = false;
+    document.querySelectorAll('#summary [data-min]').forEach((b) => b.classList.toggle('on', Number(b.dataset.min) === sumMinutes));
+    runSummary();
+  }
+
+  async function runSummary() {
+    const lines = SBCore.recentLines(transcript, sumMinutes).map((l) => ({ ...l, who: speakerName(l.speaker) }));
+    const pts = $('sumPoints'), imp = $('sumImportant');
+    pts.replaceChildren(); imp.replaceChildren();
+    $('sumImpWrap').hidden = true;
+    if (!lines.some((l) => l.kind === 'speech')) { $('sumMsg').textContent = T('sumEmpty'); return; }
+    if (!S.key) { $('sumMsg').textContent = T('needKey'); return; }
+    $('sumMsg').textContent = T('summarizing');
+    $('sumAgain').disabled = true;
+    try {
+      const res = C.parseSummary(await callGemini(C.buildSummaryRequest(lines, L.englishName(S.lang), sumMinutes)));
+      res.points.forEach((p) => { const li = document.createElement('li'); li.textContent = p; pts.append(li); });
+      res.important.forEach((p) => { const li = document.createElement('li'); li.textContent = p; imp.append(li); });
+      $('sumImpWrap').hidden = !res.important.length;
+      $('sumMsg').textContent = res.points.length ? '' : T('sumEmpty');
+    } catch (e) {
+      $('sumMsg').textContent = e.kind === 'quota' ? T('quota') : e.kind === 'key' ? T('keyBad') : T('netErr');
+    } finally {
+      $('sumAgain').disabled = false;
+    }
+  }
+
   // ── 시트 ──
   function openWelcome(msg) {
     fillLangSelect($('wLang'), S.lang, false);
@@ -800,6 +844,14 @@
   $('clearBtn').addEventListener('click', clearAll);
   $('demoBtn').addEventListener('click', demo);
   $('replyBtn').addEventListener('click', openReply);
+  $('sumBtn').addEventListener('click', openSummary);
+  $('sumAgain').addEventListener('click', runSummary);
+  $('sumClose').addEventListener('click', () => { $('summary').hidden = true; });
+  document.querySelectorAll('#summary [data-min]').forEach((b) => b.addEventListener('click', () => {
+    sumMinutes = Number(b.dataset.min);
+    document.querySelectorAll('#summary [data-min]').forEach((x) => x.classList.toggle('on', x === b));
+    runSummary();
+  }));
   $('rSpeak').addEventListener('click', replySpeak);
   $('rText').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); replySpeak(); } });
   $('rAgain').addEventListener('click', () => lastReply.text && speakText(lastReply.text, lastReply.lang));
@@ -807,7 +859,7 @@
   $('rClose').addEventListener('click', () => { $('reply').hidden = true; });
   $('bigShow').addEventListener('click', () => { $('bigShow').hidden = true; });
   if ('speechSynthesis' in window) speechSynthesis.getVoices(); // 목소리 목록 미리 불러오기
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { ['settings', 'reply', 'bigShow', 'whoSheet'].forEach((id) => { $(id).hidden = true; }); } });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { ['settings', 'reply', 'bigShow', 'whoSheet', 'summary'].forEach((id) => { $(id).hidden = true; }); } });
 
   applyI18n();
   refreshChrome();
@@ -815,5 +867,5 @@
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
   // 자동 테스트용 (화면 상태 확인)
-  window.__SB = { S, book, refs, debugLog, diarizer, voice, names, seen, get listening() { return !!audio; }, renderResult, start, stop };
+  window.__SB = { transcript, S, book, refs, debugLog, diarizer, voice, names, seen, get listening() { return !!audio; }, renderResult, start, stop };
 })();

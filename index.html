@@ -16,6 +16,7 @@
   <header class="top">
     <div class="brand"><span class="logo" aria-hidden="true">💬</span><span data-i18n="appName">소리풍선</span></div>
     <button id="langChip" class="chip" type="button" aria-label="내 언어"></button>
+    <button id="sumBtn" class="chip sum-chip" type="button">📝 <span data-i18n="summary">요약</span></button>
     <button id="settingsBtn" class="icon-btn" type="button" data-i18n-aria="settings" aria-label="설정">⚙️</button>
   </header>
 
@@ -121,6 +122,28 @@
       <div class="sheet-actions">
         <button id="rClose" class="ghost" type="button" data-i18n="done">완료</button>
         <button id="rSpeak" class="primary" type="button" data-i18n="speak">🔊 번역해서 말하기</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ④ 대화 요약 -->
+  <section id="summary" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sumTitle" hidden>
+    <div class="sheet-card">
+      <h2 id="sumTitle" data-i18n="sumTitle">방금 무슨 얘기 했어?</h2>
+      <div class="seg-btns">
+        <button type="button" data-min="1" data-i18n="sum1">최근 1분</button>
+        <button type="button" data-min="3" data-i18n="sum3">최근 3분</button>
+        <button type="button" data-min="10" data-i18n="sumAll">전체 (10분)</button>
+      </div>
+      <ul id="sumPoints" class="sum-points"></ul>
+      <div id="sumImpWrap" class="sum-imp" hidden>
+        <b>⭐ <span data-i18n="sumImportant">꼭 알아야 할 것</span></b>
+        <ul id="sumImportant"></ul>
+      </div>
+      <p id="sumMsg" class="msg" role="status"></p>
+      <div class="sheet-actions">
+        <button id="sumClose" class="ghost" type="button" data-i18n="done">완료</button>
+        <button id="sumAgain" class="primary" type="button" data-i18n="sumAgain">다시 요약</button>
       </div>
     </div>
   </section>
