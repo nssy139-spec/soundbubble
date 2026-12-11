@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://generativelanguage.googleapis.com; media-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta name="theme-color" content="#0a1530" />
+  <meta name="description" content="주변 사람들의 말소리를 화자별 풍선 자막으로 보여주고 내 언어로 번역해 주는 앱" />
+  <title>소리풍선 SoundBubble</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-state="idle">
+  <header class="top">
+    <div class="brand"><span class="logo" aria-hidden="true">💬</span><span data-i18n="appName">소리풍선</span></div>
+    <button id="langChip" class="chip" type="button" aria-label="내 언어"></button>
+    <button id="settingsBtn" class="icon-btn" type="button" data-i18n-aria="settings" aria-label="설정">⚙️</button>
+  </header>
+
+  <nav id="legend" class="legend" aria-label="화자"></nav>
+
+  <main id="stage" class="stage" aria-live="polite" aria-relevant="additions">
+    <div id="emptyHint" class="empty-hint">
+      <div class="empty-shapes" aria-hidden="true"><span class="sh s1">●</span><span class="sh s2">▲</span><span class="sh s3">■</span></div>
+      <p data-i18n="emptyHint">주변에서 말소리가 들리면 사람마다 다른 모양의 풍선으로 떠올라요.</p>
+    </div>
+  </main>
+
+  <div id="notice" class="notice" role="status" hidden></div>
+
+  <footer class="bottom">
+    <button id="clearBtn" class="side-btn" type="button" data-i18n="clear">지우기</button>
+    <button id="micBtn" class="mic" type="button" aria-pressed="false">
+      <span class="ring" id="levelRing" aria-hidden="true"></span>
+      <span class="mic-icon" aria-hidden="true">🎙️</span>
+      <span class="mic-label" id="micLabel" data-i18n="start">듣기 시작</span>
+    </button>
+    <button id="demoBtn" class="side-btn" type="button" data-i18n="demo">예시 보기</button>
+  </footer>
+
+  <!-- 첫 실행 안내 -->
+  <section id="welcome" class="sheet" role="dialog" aria-modal="true" aria-labelledby="wTitle" hidden>
+    <div class="sheet-card">
+      <h1 id="wTitle" data-i18n="welcomeTitle">소리풍선에 오신 걸 환영해요</h1>
+      <p class="lead" data-i18n="welcomeLead">로그인 없이 바로 써요. 주변 사람 1·2·3명의 말을 ●▲■ 풍선으로 구분해서, 내가 고른 언어로 보여줘요.</p>
+      <label class="field"><span data-i18n="myLang">내가 읽을 언어</span><select id="wLang"></select></label>
+      <label class="field"><span data-i18n="apiKey">Gemini API 키</span>
+        <input id="wKey" type="password" autocomplete="off" spellcheck="false" placeholder="AIza…" />
+        <small><span data-i18n="keyHelp">무료로 발급: </span><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio → Get API key</a></small>
+      </label>
+      <div class="privacy">
+        <b data-i18n="privacyTitle">개인정보·이용 안내</b>
+        <ul>
+          <li data-i18n="privacy1">말소리가 있는 짧은 구간만 Google Gemini로 보내 문자로 바꿔요. 녹음 파일은 휴대폰에도 서버에도 저장하지 않아요.</li>
+          <li data-i18n="privacy2">자막은 화면에만 잠시 보이고 앱을 닫으면 사라져요.</li>
+          <li data-i18n="privacy3">듣기 어려운 분의 보조, 여행 중 안전 확인용이에요. 다른 사람의 대화를 몰래 기록·공유하지 마세요 (나라마다 법으로 금지될 수 있어요).</li>
+          <li data-i18n="privacy4">AI 자막·번역·화자 구분은 틀릴 수 있어요. 중요한 결정은 꼭 다시 확인하세요.</li>
+        </ul>
+      </div>
+      <div class="sheet-actions">
+        <button id="wDemo" class="ghost" type="button" data-i18n="demoFirst">키 없이 예시 먼저 보기</button>
+        <button id="wStart" class="primary" type="button" data-i18n="agreeStart">동의하고 시작</button>
+      </div>
+      <p id="wMsg" class="msg" role="alert"></p>
+    </div>
+  </section>
+
+  <!-- 설정 -->
+  <section id="settings" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sTitle" hidden>
+    <div class="sheet-card">
+      <h2 id="sTitle" data-i18n="settings">설정</h2>
+      <label class="field"><span data-i18n="myLang">내가 읽을 언어</span><select id="sLang"></select></label>
+      <label class="field"><span data-i18n="spokenLang">주변에서 쓰는 언어</span><select id="sSpoken"></select></label>
+      <label class="check"><input id="sOriginal" type="checkbox" /> <span data-i18n="showOriginal">번역할 때 원래 말도 작게 보기</span></label>
+      <label class="check"><input id="sVibrate" type="checkbox" /> <span data-i18n="vibrate">위험·속임 경고 때 진동</span></label>
+      <label class="field"><span data-i18n="sensitivity">소리 감도</span><input id="sSens" type="range" min="0" max="1" step="0.05" /></label>
+      <label class="field"><span data-i18n="fontSize">글자 크기</span><input id="sFont" type="range" min="14" max="30" step="1" /></label>
+      <label class="field"><span data-i18n="apiKey">Gemini API 키</span><input id="sKey" type="password" autocomplete="off" spellcheck="false" placeholder="AIza…" /></label>
+      <label class="field"><span data-i18n="model">AI 모델</span><input id="sModel" type="text" spellcheck="false" /></label>
+      <div class="sheet-actions">
+        <button id="sForget" class="ghost danger" type="button" data-i18n="forgetKey">키 지우기</button>
+        <button id="sClose" class="primary" type="button" data-i18n="done">완료</button>
+      </div>
+    </div>
+  </section>
+
+  <script src="core.js"></script>
+  <script src="langs.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

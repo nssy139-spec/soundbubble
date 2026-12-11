@@ -1,0 +1,419 @@
+/* 소리풍선 SoundBubble — 화면·마이크·Gemini 연결 */
+(function () {
+  'use strict';
+  const C = window.SBCore;
+  const L = window.SBLangs;
+  const $ = (id) => document.getElementById(id);
+
+  // ── 화면 문구 (한국어·영어, 그 외 언어는 영어로 표시) ──
+  const I18N = {
+    ko: {
+      appName: '소리풍선', settings: '설정', start: '듣기 시작', stop: '멈추기', clear: '지우기', demo: '예시 보기',
+      emptyHint: '주변에서 말소리가 들리면 사람마다 다른 색·모양의 풍선으로 떠올라요.',
+      welcomeTitle: '소리풍선에 오신 걸 환영해요',
+      welcomeLead: '로그인 없이 바로 써요. 주변 사람들의 말을 사람마다 다른 색·모양 풍선으로 구분해서, 내가 고른 언어로 보여줘요.',
+      myLang: '내가 읽을 언어', apiKey: 'Gemini API 키', keyHelp: '무료로 발급: ', privacyTitle: '개인정보·이용 안내',
+      privacy1: '말소리가 있는 짧은 구간만 Google Gemini로 보내 문자로 바꿔요. 녹음 파일은 휴대폰에도 서버에도 저장하지 않아요.',
+      privacy2: '자막은 화면에만 잠시 보이고 앱을 닫으면 사라져요.',
+      privacy3: '듣기 어려운 분의 보조, 여행 중 안전 확인용이에요. 다른 사람의 대화를 몰래 기록·공유하지 마세요 (나라마다 법으로 금지될 수 있어요).',
+      privacy4: 'AI 자막·번역·화자 구분은 틀릴 수 있어요. 중요한 결정은 꼭 다시 확인하세요.',
+      demoFirst: '키 없이 예시 먼저 보기', agreeStart: '동의하고 시작', spokenLang: '주변에서 쓰는 언어', auto: '자동 감지',
+      showOriginal: '번역할 때 원래 말도 작게 보기', vibrate: '위험·속임 경고 때 진동', sensitivity: '소리 감도', fontSize: '글자 크기',
+      model: 'AI 모델', forgetKey: '키 지우기', done: '완료',
+      person: '사람', sound: '소리', renameAsk: '이 사람을 뭐라고 부를까요? (예: 택시기사)',
+      needKey: 'Gemini API 키를 넣어 주세요. (예시 보기는 키 없이 가능)', micDenied: '마이크 권한이 필요해요. 브라우저 주소창의 자물쇠에서 마이크를 허용해 주세요.',
+      needHttps: '마이크는 https 주소에서만 켜져요.', keyBad: 'API 키가 맞지 않아요. 설정에서 키를 확인해 주세요.',
+      quota: '무료 사용량이 잠시 꽉 찼어요. 몇 초 뒤 자동으로 다시 시도해요.', netErr: '인터넷 연결이 불안정해요. 다시 시도하는 중…',
+      listening: '듣는 중… 말소리가 나면 풍선이 떠올라요', demoOn: '예시 장면: 해외에서 택시를 타려는 순간',
+      wait: '변환 중…', unsupported: '이 브라우저는 마이크 녹음을 지원하지 않아요. 최신 크롬·사파리를 써 주세요.',
+    },
+    en: {
+      appName: 'SoundBubble', settings: 'Settings', start: 'Listen', stop: 'Stop', clear: 'Clear', demo: 'Demo',
+      emptyHint: 'When people talk around you, each voice floats up as its own colored, shaped bubble.',
+      welcomeTitle: 'Welcome to SoundBubble',
+      welcomeLead: 'No login needed. See what people around you are saying — each speaker in a different colored bubble — in your language.',
+      myLang: 'My language', apiKey: 'Gemini API key', keyHelp: 'Get one free: ', privacyTitle: 'Privacy & fair use',
+      privacy1: 'Only short clips that contain speech are sent to Google Gemini for transcription. No recordings are stored on your phone or any server.',
+      privacy2: 'Captions only stay on screen and disappear when you close the app.',
+      privacy3: 'Made to help deaf/hard-of-hearing people and travelers stay aware. Do not secretly record or share other people\'s conversations — it can be illegal where you are.',
+      privacy4: 'AI captions, translations and speaker labels can be wrong. Double-check before important decisions.',
+      demoFirst: 'Try the demo first', agreeStart: 'Agree & start', spokenLang: 'Language spoken around me', auto: 'Auto-detect',
+      showOriginal: 'Also show the original words', vibrate: 'Vibrate on danger / scam alerts', sensitivity: 'Sound sensitivity', fontSize: 'Text size',
+      model: 'AI model', forgetKey: 'Delete key', done: 'Done',
+      person: 'Person', sound: 'Sound', renameAsk: 'Name this person (e.g. Taxi driver)',
+      needKey: 'Please enter a Gemini API key. (The demo works without one.)', micDenied: 'Microphone permission is needed. Allow it from the lock icon in the address bar.',
+      needHttps: 'The microphone only works on an https address.', keyBad: 'The API key was rejected. Please check it in Settings.',
+      quota: 'Free quota is busy. Retrying automatically in a few seconds.', netErr: 'Connection is unstable. Retrying…',
+      listening: 'Listening… bubbles appear when someone talks', demoOn: 'Demo: about to take a taxi abroad',
+      wait: 'Transcribing…', unsupported: 'This browser cannot record audio. Please use a recent Chrome or Safari.',
+    },
+  };
+  const uiLang = /^ko/i.test(navigator.language) ? 'ko' : 'en';
+  const T = (k) => (I18N[uiLang] && I18N[uiLang][k]) || I18N.en[k] || k;
+
+  // ── 설정 (이 기기에만 저장) ──
+  const DEFAULT_MODELS = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem('sb_' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem('sb_' + k, JSON.stringify(v)); } catch (e) { /* 사생활 보호 모드 등 */ } },
+    del(k) { try { localStorage.removeItem('sb_' + k); } catch (e) { /* 무시 */ } },
+  };
+  const S = {
+    lang: store.get('lang', L.guess(navigator.language)),
+    spoken: store.get('spoken', ''),
+    showOriginal: store.get('showOriginal', true),
+    vibrate: store.get('vibrate', true),
+    sens: store.get('sens', 0.5),
+    font: store.get('font', 19),
+    key: store.get('key', ''),
+    model: store.get('model', DEFAULT_MODELS[0]),
+    welcomed: store.get('welcomed', false),
+  };
+  const save = () => Object.entries(S).forEach(([k, v]) => store.set(k, v));
+
+  // ── 상태 ──
+  const book = new C.SpeakerBook();
+  const refs = new C.VoiceRefs();
+  const dedupe = new C.Dedupe(30000);  // 30초 안에 같은 말 두 번 안 띄움
+  const debugLog = [];               // 테스트용: 요청별 결과 요약 (메모리에만)     // 화자별 목소리 샘플 (메모리에만, 앱 닫으면 사라짐)
+  const names = {};           // 화자 번호 → 사용자가 붙인 이름 (이번 세션만)
+  const seen = new Set();     // 등장한 화자 번호
+  let audio = null;           // {ctx, stream, node, seg}
+  let inflight = 0;
+  const waiting = [];
+  let wakeLock = null;
+  let backoffUntil = 0;
+  let activeModel = '';
+  const queue = new C.OrderedQueue((res) => renderResult(res));
+
+  // ── 화면 그리기 ──
+  function applyI18n() {
+    document.documentElement.lang = uiLang;
+    document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = T(el.dataset.i18n); });
+    document.querySelectorAll('[data-i18n-aria]').forEach((el) => el.setAttribute('aria-label', T(el.dataset.i18nAria)));
+    document.title = `${T('appName')} SoundBubble`;
+  }
+
+  function fillLangSelect(sel, value, withAuto) {
+    sel.replaceChildren();
+    if (withAuto) sel.add(new Option(T('auto'), ''));
+    L.list(uiLang).forEach((l) => sel.add(new Option(l.label, l.code)));
+    sel.value = value;
+  }
+
+  function refreshChrome() {
+    document.documentElement.style.setProperty('--font', `${S.font}px`);
+    $('langChip').textContent = `🌐 ${L.nameIn(S.lang, S.lang)}`;
+  }
+
+  function speakerName(n) {
+    if (n === 0) return T('sound');
+    return names[n] || `${T('person')} ${n === 4 ? '4+' : n}`;
+  }
+
+  function renderLegend() {
+    const nav = $('legend');
+    nav.replaceChildren();
+    [1, 2, 3, 4].filter((n) => seen.has(n)).forEach((n) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `leg c${n}`;
+      b.setAttribute('aria-label', `${speakerName(n)} — ${T('renameAsk')}`);
+      const sym = document.createElement('span'); sym.textContent = C.SHAPE_SYMBOL[C.SHAPES[n]];
+      const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = speakerName(n);
+      b.append(sym, nm);
+      if (book.voices[n] && !names[n]) {
+        const vc = document.createElement('span'); vc.className = 'vc'; vc.textContent = book.voices[n];
+        b.append(vc);
+      }
+      b.addEventListener('click', () => {
+        const v = window.prompt(T('renameAsk'), names[n] || '');
+        if (v == null) return;
+        if (v.trim()) names[n] = v.trim().slice(0, 20); else delete names[n];
+        renderLegend();
+        document.querySelectorAll(`.bubble.sp${n} .who .nm`).forEach((el) => { el.textContent = speakerName(n); });
+      });
+      nav.append(b);
+    });
+  }
+
+  function addBubble(it) {
+    $('emptyHint').hidden = true;
+    const stage = $('stage');
+    const b = document.createElement('div');
+    b.className = `bubble sp${it.speaker}${it.alert ? ' alert' : ''}`;
+    b.dataset.t = String(Date.now());
+    const who = document.createElement('div'); who.className = 'who';
+    const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = C.SHAPE_SYMBOL[it.shape];
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = speakerName(it.speaker);
+    who.append(badge, nm);
+    const main = document.createElement('div'); main.className = 'main';
+    main.textContent = it.translation || it.text;
+    b.append(who, main);
+    if (it.translation && S.showOriginal) {
+      const o = document.createElement('div'); o.className = 'orig'; o.textContent = it.text;
+      b.append(o);
+    }
+    if (it.alert) {
+      const w = document.createElement('div'); w.className = 'warn';
+      w.textContent = `⚠️ ${it.alertReason || ''}`.trim();
+      b.append(w);
+      if (S.vibrate && navigator.vibrate) navigator.vibrate([180, 80, 180]);
+    }
+    stage.append(b);
+    const all = stage.querySelectorAll('.bubble');
+    if (all.length > 30) all[0].remove();
+  }
+
+  function renderResult(res) {
+    res = { ...res, items: dedupe.filter(res.items) };
+    book.update(res);
+    res.items.forEach((it) => { if (it.kind === 'speech') seen.add(it.speaker); });
+    res.items.forEach(addBubble);
+    renderLegend();
+  }
+
+  // 오래된 풍선은 흐려졌다가 사라짐
+  setInterval(() => {
+    const now = Date.now();
+    document.querySelectorAll('.bubble').forEach((b) => {
+      const age = (now - Number(b.dataset.t)) / 1000;
+      if (age > 120) b.remove();
+      else if (age > 110) b.classList.add('fading');
+      else if (age > 45) b.classList.add('old');
+    });
+  }, 2000);
+
+  let noticeTimer = null;
+  function notice(msg, isErr, ms) {
+    const n = $('notice');
+    n.textContent = msg;
+    n.className = `notice${isErr ? ' err' : ''}`;
+    n.hidden = !msg;
+    clearTimeout(noticeTimer);
+    if (msg && ms) noticeTimer = setTimeout(() => { n.hidden = true; }, ms);
+  }
+
+  // ── Gemini 호출 ──
+  function models() {
+    // 마지막으로 성공한 모델을 먼저 시도
+    return [activeModel, S.model].concat(DEFAULT_MODELS).filter((m, i, a) => m && a.indexOf(m) === i);
+  }
+
+  async function callGemini(body) {
+    let lastErr = null;
+    for (const model of models()) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 30000);
+      try {
+        const r = await fetch(C.apiUrl(model, S.key), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctrl.signal,
+          referrerPolicy: 'no-referrer',
+        });
+        if (r.status === 404) { lastErr = new Error('model'); continue; } // 모델 이름이 바뀐 경우 다음 모델로
+        if (r.status === 400 || r.status === 401 || r.status === 403) {
+          const txt = await r.text();
+          if (/API key|API_KEY|permission/i.test(txt)) throw Object.assign(new Error('key'), { kind: 'key' });
+          throw new Error(`HTTP ${r.status}`);
+        }
+        if (r.status === 429 || r.status === 503) throw Object.assign(new Error('quota'), { kind: 'quota' });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        activeModel = model;
+        return await r.json();
+      } catch (e) {
+        if (e.kind) throw e;
+        lastErr = e;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    throw Object.assign(lastErr || new Error('net'), { kind: 'net' });
+  }
+
+  function opts() {
+    return {
+      targetName: L.englishName(S.lang),
+      spokenName: S.spoken ? L.englishName(S.spoken) : '',
+      voices: book.voices,
+      recent: book.recent,
+      refs: refs.list(),
+    };
+  }
+
+  async function transcribe(seg, ticket, attempt) {
+    const pcm = C.downsample(seg.samples, seg.rate, C.TARGET_RATE);
+    const b64 = C.bytesToBase64(C.encodeWav(pcm, C.TARGET_RATE));
+    try {
+      const wait = backoffUntil - Date.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      const json = await callGemini(C.buildRequest(b64, opts()));
+      const res = C.parseResult(json);
+      debugLog.push({ t: Math.round(performance.now()), sec: Math.round(seg.seconds * 10) / 10, refs: Object.keys(refs.refs).join(','), items: res.items.map((i) => `${i.speaker}:${i.text}`) });
+      if (debugLog.length > 60) debugLog.shift();
+      refs.learn(res.items, pcm);
+      queue.resolve(ticket, res);
+      if (!$('notice').classList.contains('err')) notice('', false);
+    } catch (e) {
+      if (e.kind === 'key') {
+        queue.resolve(ticket, null);
+        notice(T('keyBad'), true);
+        stop();
+        openSettings();
+        return;
+      }
+      if ((e.kind === 'quota' || e.kind === 'net') && attempt < 2) {
+        backoffUntil = Date.now() + 4000 * (attempt + 1);
+        notice(T(e.kind === 'quota' ? 'quota' : 'netErr'), false, 6000);
+        return transcribe(seg, ticket, attempt + 1);
+      }
+      queue.resolve(ticket, null);
+      notice(T('netErr'), true, 6000);
+    }
+  }
+
+  function pump() {
+    while (inflight < 2 && waiting.length) {
+      const job = waiting.shift();
+      inflight++;
+      transcribe(job.seg, job.ticket, 0).finally(() => { inflight--; pump(); });
+    }
+  }
+
+  function onSegment(seg) {
+    if (waiting.length > 4) queue.resolve(waiting.shift().ticket, null); // 밀리면 가장 오래된 구간 버림
+    waiting.push({ seg, ticket: queue.ticket() });
+    pump();
+  }
+
+  // ── 마이크 ──
+  async function start() {
+    if (!S.key) { openWelcome(T('needKey')); return; }
+    if (!window.isSecureContext) { notice(T('needHttps'), true); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.AudioWorkletNode) { notice(T('unsupported'), true); return; }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    } catch (e) {
+      notice(T('micDenied'), true);
+      return;
+    }
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    await ctx.audioWorklet.addModule('worklet.js');
+    const src = ctx.createMediaStreamSource(stream);
+    const node = new AudioWorkletNode(ctx, 'sb-capture');
+    const seg = new C.Segmenter({ sampleRate: ctx.sampleRate, sensitivity: S.sens, onSegment });
+    node.port.onmessage = (ev) => seg.push(ev.data);
+    src.connect(node);
+    // 일부 브라우저는 출력에 연결돼야 처리하므로 무음으로 연결
+    const mute = ctx.createGain(); mute.gain.value = 0; node.connect(mute).connect(ctx.destination);
+    audio = { ctx, stream, node, seg };
+    document.body.dataset.state = 'listening';
+    $('micBtn').setAttribute('aria-pressed', 'true');
+    $('micLabel').textContent = T('stop');
+    notice(T('listening'), false, 4000);
+    keepAwake();
+    meter();
+  }
+
+  function stop() {
+    if (!audio) return;
+    try { audio.seg.flush(); } catch (e) { /* 무시 */ }
+    audio.stream.getTracks().forEach((t) => t.stop());
+    audio.ctx.close();
+    audio = null;
+    document.body.dataset.state = 'idle';
+    $('micBtn').setAttribute('aria-pressed', 'false');
+    $('micLabel').textContent = T('start');
+    $('levelRing').style.transform = '';
+    if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  }
+
+  function meter() {
+    if (!audio) return;
+    const lv = Math.min(1, audio.seg.level / 0.08);
+    $('levelRing').style.transform = `scale(${1 + lv * 0.25})`;
+    requestAnimationFrame(meter);
+  }
+
+  async function keepAwake() {
+    try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) { /* 지원 안 함 */ }
+  }
+  document.addEventListener('visibilitychange', () => { if (audio && document.visibilityState === 'visible') keepAwake(); });
+
+  // ── 예시 장면 (키 없이 체험) ──
+  function demo() {
+    clearAll();
+    notice(T('demoOn'), false, 5000);
+    const ko = S.lang === 'ko';
+    const en = /^en/.test(S.lang);
+    const tr = (k, e) => (ko ? k : en ? '' : e);
+    const steps = [
+      { speaker: 1, text: "Downtown? That'll be fifty dollars, cash only.", lang: 'en', translation: tr('시내요? 50달러예요, 현금만 받아요.', '') },
+      { speaker: 2, text: 'Fifty?! He is ripping off that tourist. It is fifteen with the meter.', lang: 'en', translation: tr('50달러?! 저 사람 관광객한테 바가지 씌우네. 미터기로 가면 15달러인데.', ''),
+        alert: true, alertReason: ko ? '요금을 부풀려 부르는 바가지일 수 있어요. 미터기 사용을 요청하세요.' : 'Possible overcharge. Ask for the meter.' },
+      { speaker: 0, kind: 'sound', text: ko ? '자동차 경적 소리' : 'Car horn' },
+      { speaker: 3, text: 'Excuse me, I think you dropped your wallet.', lang: 'en', translation: tr('저기요, 지갑 떨어뜨리신 것 같아요.', '') },
+      { speaker: 1, text: 'OK, OK, meter is fine. Get in.', lang: 'en', translation: tr('알았어요, 미터기로 갈게요. 타세요.', '') },
+    ];
+    names[1] = ko ? '택시기사' : 'Taxi driver';
+    names[2] = ko ? '지나가던 현지인' : 'Passer-by';
+    steps.forEach((s, i) => setTimeout(() => {
+      const kind = s.kind || 'speech';
+      renderResult({ items: [{ kind, speaker: s.speaker, shape: C.SHAPES[s.speaker], text: s.text, lang: s.lang || '', translation: s.translation || '', alert: !!s.alert, alertReason: s.alertReason || '' }], speakers: [] });
+    }, 600 + i * 1700));
+  }
+
+  function clearAll() {
+    document.querySelectorAll('.bubble').forEach((b) => b.remove());
+    $('emptyHint').hidden = false;
+    book.reset(); refs.reset(); dedupe.reset(); seen.clear(); Object.keys(names).forEach((k) => delete names[k]);
+    renderLegend();
+  }
+
+  // ── 시트 ──
+  function openWelcome(msg) {
+    fillLangSelect($('wLang'), S.lang, false);
+    $('wKey').value = S.key;
+    $('wMsg').textContent = msg || '';
+    $('welcome').hidden = false;
+  }
+  function openSettings() {
+    fillLangSelect($('sLang'), S.lang, false);
+    fillLangSelect($('sSpoken'), S.spoken, true);
+    $('sOriginal').checked = S.showOriginal; $('sVibrate').checked = S.vibrate;
+    $('sSens').value = S.sens; $('sFont').value = S.font; $('sKey').value = S.key; $('sModel').value = S.model;
+    $('settings').hidden = false;
+  }
+
+  $('wStart').addEventListener('click', () => {
+    S.lang = $('wLang').value;
+    S.key = $('wKey').value.trim();
+    if (!S.key) { $('wMsg').textContent = T('needKey'); return; }
+    S.welcomed = true; save(); refreshChrome();
+    $('welcome').hidden = true;
+    start();
+  });
+  $('wDemo').addEventListener('click', () => { S.lang = $('wLang').value; save(); refreshChrome(); $('welcome').hidden = true; demo(); });
+  $('sClose').addEventListener('click', () => {
+    S.lang = $('sLang').value; S.spoken = $('sSpoken').value; S.showOriginal = $('sOriginal').checked; S.vibrate = $('sVibrate').checked;
+    S.sens = Number($('sSens').value); S.font = Number($('sFont').value); S.key = $('sKey').value.trim();
+    S.model = $('sModel').value.trim() || DEFAULT_MODELS[0]; activeModel = '';
+    if (audio) audio.seg.sensitivity = S.sens;
+    save(); refreshChrome(); $('settings').hidden = true;
+  });
+  $('sForget').addEventListener('click', () => { S.key = ''; $('sKey').value = ''; store.del('key'); });
+  $('settingsBtn').addEventListener('click', openSettings);
+  $('langChip').addEventListener('click', openSettings);
+  $('micBtn').addEventListener('click', () => (audio ? stop() : start()));
+  $('clearBtn').addEventListener('click', clearAll);
+  $('demoBtn').addEventListener('click', demo);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('settings').hidden = true; } });
+
+  applyI18n();
+  refreshChrome();
+  if (!S.welcomed) openWelcome('');
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+
+  // 자동 테스트용 (화면 상태 확인)
+  window.__SB = { S, book, refs, debugLog, names, seen, get listening() { return !!audio; }, renderResult, start, stop };
+})();

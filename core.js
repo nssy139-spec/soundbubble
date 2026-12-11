@@ -1,0 +1,398 @@
+/* 소리풍선 SoundBubble — 핵심 로직 (브라우저·Node 테스트 공용, UI 없음)
+ * - Segmenter: 마이크 소리에서 "말소리 구간"만 잘라냄 (조용할 땐 아무것도 보내지 않아 비용 절약)
+ * - encodeWav: 16kHz 모노 WAV로 변환
+ * - buildRequest / parseResult: Gemini에 보낼 요청과 받은 결과 정리
+ * - SpeakerBook: 화자 1·2·3의 목소리 특징을 기억해 다음 조각에서도 같은 번호를 유지
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.SBCore = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  const TARGET_RATE = 16000;
+  const SHAPES = { 0: 'sound', 1: 'circle', 2: 'triangle', 3: 'square', 4: 'diamond' };
+  const SHAPE_SYMBOL = { circle: '●', triangle: '▲', square: '■', diamond: '◆', sound: '🔊' };
+
+  // ── 오디오 ──────────────────────────────────────────
+  function downsample(samples, fromRate, toRate) {
+    if (fromRate === toRate) return Float32Array.from(samples);
+    const ratio = fromRate / toRate;
+    const outLen = Math.floor(samples.length / ratio);
+    const out = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      // 구간 평균 (간단한 저역통과 효과)
+      const start = Math.floor(i * ratio);
+      const end = Math.min(samples.length, Math.floor((i + 1) * ratio));
+      let sum = 0;
+      for (let j = start; j < end; j++) sum += samples[j];
+      out[i] = end > start ? sum / (end - start) : 0;
+    }
+    return out;
+  }
+
+  function encodeWav(samples, sampleRate) {
+    const buf = new ArrayBuffer(44 + samples.length * 2);
+    const v = new DataView(buf);
+    const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    str(0, 'RIFF'); v.setUint32(4, 36 + samples.length * 2, true); str(8, 'WAVE');
+    str(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * 2, true);
+    v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    str(36, 'data'); v.setUint32(40, samples.length * 2, true);
+    for (let i = 0; i < samples.length; i++) {
+      const s = Math.max(-1, Math.min(1, samples[i]));
+      v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    }
+    return new Uint8Array(buf);
+  }
+
+  function bytesToBase64(bytes) {
+    if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64');
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+
+  function rms(frame) {
+    let s = 0;
+    for (let i = 0; i < frame.length; i++) s += frame[i] * frame[i];
+    return Math.sqrt(s / (frame.length || 1));
+  }
+
+  /**
+   * 말소리 구간 자르기 (에너지 기반 VAD).
+   * push(frame)로 소리를 넣으면, 한 구간이 끝날 때 onSegment({samples, rate, seconds}) 호출.
+   * - 말이 시작되면 0.3초 앞부분까지 포함해서 모음
+   * - 0.7초 조용하면 구간 종료, 최대 maxSeconds 에서 강제 종료 (긴 대화도 계속 자막이 뜨도록)
+   */
+  class Segmenter {
+    constructor(opts) {
+      const o = opts || {};
+      this.rate = o.sampleRate || 48000;
+      this.onSegment = o.onSegment || function () {};
+      this.sensitivity = o.sensitivity == null ? 0.5 : o.sensitivity; // 0(둔감)~1(민감)
+      this.maxSeconds = o.maxSeconds || 7;
+      this.minSpeechSeconds = o.minSpeechSeconds || 0.35;
+      this.silenceEnd = o.silenceEnd || 0.9;
+      this.preRoll = o.preRoll || 0.3;
+      this.blockSize = Math.round(this.rate * 0.03); // 30ms 단위로 판정
+      this.noise = 0.004;
+      this.level = 0;
+      this._pending = [];
+      this._pendingLen = 0;
+      this._pre = [];
+      this._seg = null;
+    }
+
+    threshold() {
+      // 민감할수록 낮은 문턱. 주변 소음 수준(noise)의 배수 + 최소값
+      const mult = 3.2 - this.sensitivity * 1.8; // 3.2 ~ 1.4
+      const floor = 0.012 - this.sensitivity * 0.009; // 0.012 ~ 0.003
+      return Math.max(floor, this.noise * mult);
+    }
+
+    push(frame) {
+      this._pending.push(Float32Array.from(frame));
+      this._pendingLen += frame.length;
+      while (this._pendingLen >= this.blockSize) this._processBlock(this._takeBlock());
+    }
+
+    _takeBlock() {
+      const out = new Float32Array(this.blockSize);
+      let filled = 0;
+      while (filled < this.blockSize) {
+        const head = this._pending[0];
+        const need = this.blockSize - filled;
+        if (head.length <= need) {
+          out.set(head, filled); filled += head.length; this._pending.shift();
+        } else {
+          out.set(head.subarray(0, need), filled); filled += need; this._pending[0] = head.subarray(need);
+        }
+      }
+      this._pendingLen -= this.blockSize;
+      return out;
+    }
+
+    _processBlock(block) {
+      const level = rms(block);
+      this.level = level;
+      const thr = this.threshold();
+      const speech = level > thr;
+      if (!speech) this.noise = this.noise * 0.97 + level * 0.03; // 조용할 때만 소음 수준 학습
+      const blockSec = this.blockSize / this.rate;
+
+      if (!this._seg) {
+        this._pre.push(block);
+        while (this._pre.length * blockSec > this.preRoll) this._pre.shift();
+        if (speech) {
+          this._seg = { blocks: this._pre.slice(), speechSec: blockSec, silenceSec: 0 };
+          this._pre = [];
+        }
+        return;
+      }
+      const seg = this._seg;
+      seg.blocks.push(block);
+      if (speech) { seg.speechSec += blockSec; seg.silenceSec = 0; } else seg.silenceSec += blockSec;
+      const total = seg.blocks.length * blockSec;
+      if (seg.silenceSec >= this.silenceEnd || total >= this.maxSeconds) this._finish();
+    }
+
+    _finish() {
+      const seg = this._seg;
+      this._seg = null;
+      if (!seg || seg.speechSec < this.minSpeechSeconds) return;
+      // 끝의 긴 무음은 잘라서 전송량 절약 (0.2초만 남김)
+      const blockSec = this.blockSize / this.rate;
+      const trimBlocks = Math.max(0, Math.floor((seg.silenceSec - 0.2) / blockSec));
+      const blocks = trimBlocks ? seg.blocks.slice(0, seg.blocks.length - trimBlocks) : seg.blocks;
+      const samples = new Float32Array(blocks.length * this.blockSize);
+      blocks.forEach((b, i) => samples.set(b, i * this.blockSize));
+      this.onSegment({ samples, rate: this.rate, seconds: samples.length / this.rate });
+    }
+
+    flush() { if (this._seg) { this._seg.silenceSec = this.silenceEnd; this._finish(); } }
+  }
+
+  // ── 화자 기억 ────────────────────────────────────────
+  class SpeakerBook {
+    constructor() { this.voices = {}; this.recent = []; }
+    update(result) {
+      (result.speakers || []).forEach((s) => {
+        const id = clampSpeaker(s.id);
+        if (id >= 1 && s.voice) this.voices[id] = String(s.voice).slice(0, 120);
+      });
+      (result.items || []).forEach((it) => {
+        if (it.kind === 'speech') this.recent.push({ speaker: it.speaker, text: it.text });
+      });
+      this.recent = this.recent.slice(-8);
+    }
+    reset() { this.voices = {}; this.recent = []; }
+  }
+
+  // ── 중복 자막 거르기 (참조 음성이 다시 받아써지거나, 구간 경계에서 같은 말이 두 번 나오는 경우) ──
+  function normText(s) { return String(s || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, ''); }
+  function similarity(a, b) {
+    a = normText(a); b = normText(b);
+    if (!a || !b) return 0;
+    if (a === b) return 1;
+    if (a.length >= 4 && b.length >= 4 && (a.includes(b) || b.includes(a))) return Math.min(a.length, b.length) / Math.max(a.length, b.length) >= 0.6 ? 0.95 : 0.7;
+    const grams = (s) => { const m = new Map(); for (let i = 0; i < s.length - 1; i++) { const g = s.slice(i, i + 2); m.set(g, (m.get(g) || 0) + 1); } return m; };
+    const ga = grams(a), gb = grams(b);
+    let inter = 0;
+    ga.forEach((n, g) => { inter += Math.min(n, gb.get(g) || 0); });
+    const total = Math.max(1, a.length - 1 + b.length - 1);
+    return (2 * inter) / total;
+  }
+  /** 최근(기본 30초) 이미 띄운 말과 거의 같은 말은 버림. recent: [{text, t}] */
+  class Dedupe {
+    constructor(windowMs) { this.windowMs = windowMs || 30000; this.recent = []; }
+    filter(items, now) {
+      now = now == null ? Date.now() : now;
+      this.recent = this.recent.filter((r) => now - r.t < this.windowMs);
+      const out = [];
+      (items || []).forEach((it) => {
+        if (it.kind === 'speech' && normText(it.text).length >= 3 &&
+            this.recent.some((r) => similarity(r.text, it.text) >= 0.85)) return;
+        out.push(it);
+        if (it.kind === 'speech') this.recent.push({ text: it.text, t: now });
+      });
+      return out;
+    }
+    reset() { this.recent = []; }
+  }
+
+  function clampSpeaker(n) {
+    n = Number(n);
+    if (!Number.isFinite(n) || n < 0) return 4;
+    if (n === 0) return 0;
+    return Math.min(4, Math.max(1, Math.round(n)));
+  }
+
+  /**
+   * 화자별 목소리 샘플(16kHz PCM, 0.8~4초)을 보관 → 다음 요청에 '참조 음성'으로 함께 보내 같은 사람은 같은 번호 유지.
+   * 이미 있으면 더 긴(최대 4초) 샘플로만 교체.
+   */
+  class VoiceRefs {
+    constructor() { this.refs = {}; this._b64 = {}; }
+    learn(items, pcm16k) {
+      (items || []).forEach((it) => {
+        if (it.kind !== 'speech' || !(it.speaker >= 1 && it.speaker <= 3)) return;
+        const s = Number(it.start), e = Number(it.end);
+        if (!Number.isFinite(s) || !Number.isFinite(e) || e - s < 0.8) return;
+        const a = Math.max(0, Math.floor(s * TARGET_RATE));
+        const b = Math.min(pcm16k.length, Math.floor(Math.min(e, s + 4) * TARGET_RATE));
+        if (b - a < 0.8 * TARGET_RATE) return;
+        const cur = this.refs[it.speaker];
+        if (cur && cur.length >= b - a) return;
+        this.refs[it.speaker] = pcm16k.slice(a, b);
+        delete this._b64[it.speaker];
+      });
+    }
+    list() {
+      return Object.keys(this.refs).map((id) => {
+        if (!this._b64[id]) this._b64[id] = bytesToBase64(encodeWav(this.refs[id], TARGET_RATE));
+        return { id: Number(id), b64: this._b64[id] };
+      });
+    }
+    reset() { this.refs = {}; this._b64 = {}; }
+  }
+
+  // ── Gemini 요청 ─────────────────────────────────────
+  const RESPONSE_SCHEMA = {
+    type: 'OBJECT',
+    properties: {
+      speakers: {
+        type: 'ARRAY',
+        items: { type: 'OBJECT', properties: { id: { type: 'INTEGER' }, voice: { type: 'STRING' } }, required: ['id', 'voice'] },
+      },
+      items: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            speaker: { type: 'INTEGER' },
+            kind: { type: 'STRING', enum: ['speech', 'sound'] },
+            text: { type: 'STRING' },
+            lang: { type: 'STRING' },
+            translation: { type: 'STRING' },
+            alert: { type: 'BOOLEAN' },
+            alert_reason: { type: 'STRING' },
+            start: { type: 'NUMBER' },
+            end: { type: 'NUMBER' },
+          },
+          required: ['speaker', 'kind', 'text'],
+        },
+      },
+    },
+    required: ['items'],
+  };
+
+  function buildPrompt(opts) {
+    const target = opts.targetName || 'English';
+    const spoken = opts.spokenName ? `Most people around probably speak ${opts.spokenName}, but other languages may appear.` : 'Detect the spoken language(s) automatically.';
+    const voices = Object.keys(opts.voices || {}).length
+      ? Object.entries(opts.voices).map(([id, v]) => `- Speaker ${id}: ${v}`).join('\n')
+      : '- (none yet — this is the start of the session)';
+    // 최근 자막은 넣지 않음: 넣으면 AI가 대화를 '이어서 지어내는' 문제가 생김 (실험으로 확인)
+    return [
+      'You are the live caption engine of an app for deaf / hard-of-hearing people and travelers.',
+      'The NEW CLIP (the last audio part) is a short recording from a phone microphone in a real place (street, taxi, shop, home). Several people may talk.',
+      'Earlier audio parts, if any, are REFERENCE VOICE SAMPLES of already-known speakers. Never caption them — use them only to recognise who is speaking in the NEW CLIP.',
+      '',
+      'Do this:',
+      '1. Transcribe every clearly intelligible utterance in the NEW CLIP (only the last audio) verbatim in its ORIGINAL language, one item per sentence or turn.',
+      '   Precision over recall: if you are not confident what was said, omit it. Never turn noise, horns, music or breathing into words. If nothing is intelligible return "items": [].',
+      '2. Speaker diarization: give each utterance a speaker id 1, 2 or 3 (the 3 most prominent voices). Use 4 for any additional voices.',
+      '   Keep ids CONSISTENT: compare each voice with the reference samples and the known-speaker descriptions (pitch, gender presentation, age, timbre, accent, language). Same voice = same id, even many clips later.',
+      `   A new voice gets the lowest free id. Return "speakers" with a short trait description in ${target} for every id you used (max 6 words, e.g. pitch, gender presentation, language).`,
+      `3. Translation: if an utterance is not in ${target}, put a natural ${target} translation in "translation"; otherwise "translation": "".`,
+      `4. Important non-speech sounds (siren, car horn, alarm, doorbell/knock, dog barking, baby crying, glass breaking, shouting, announcement chime) → kind "sound", speaker 0, text = very short description in ${target}. Ignore music and steady background noise.`,
+      `5. "alert": true ONLY when the words themselves clearly say the listener is in danger or being cheated (e.g. "he is ripping you off", "watch out", "thief", "fire", a threat) or for emergency sounds (siren, alarm, glass breaking). A price, a greeting, "hey" or a raised voice alone is NOT an alert. "alert_reason": one short sentence in ${target}.`,
+      '6. "lang": BCP-47 code of the utterance (e.g. ko, en, ja). "start"/"end": seconds from the beginning of the NEW CLIP. Keep items in spoken order.',
+      '',
+      spoken,
+      'Known speakers so far:',
+      voices,
+      'Caption ONLY what is actually audible in the NEW CLIP. Do not continue, complete or guess the conversation.',
+    ].join('\n');
+  }
+
+  function buildRequest(wavBase64, opts) {
+    // 목소리 샘플은 '앞선 대화 턴'으로 분리해서 보냄 — 같은 턴에 넣으면 AI가 샘플까지 받아쓰는 문제 확인됨
+    const contents = [];
+    const refList = (opts && opts.refs) || [];
+    if (refList.length) {
+      const refParts = [{ text: 'Voice samples of the speakers heard so far, for identification only. Do NOT transcribe these.' }];
+      refList.forEach((r) => {
+        refParts.push({ text: `Speaker ${r.id}:` });
+        refParts.push({ inline_data: { mime_type: 'audio/wav', data: r.b64 } });
+      });
+      contents.push({ role: 'user', parts: refParts });
+      contents.push({ role: 'model', parts: [{ text: 'Noted. I will only use these samples to recognise who is speaking and will not caption them.' }] });
+    }
+    contents.push({ role: 'user', parts: [
+      { text: buildPrompt(opts || {}) },
+      { text: 'NEW CLIP to caption:' },
+      { inline_data: { mime_type: 'audio/wav', data: wavBase64 } },
+    ] });
+    return {
+      contents,
+      generationConfig: { responseMimeType: 'application/json', responseSchema: RESPONSE_SCHEMA, maxOutputTokens: 2048 },
+    };
+  }
+
+  // AI가 가끔 붙이는 깨진 결합 문자(̀́ 등)·제어 문자 제거 (한국어·악센트 문자는 유지)
+  function cleanText(s) {
+    return String(s || '')
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .replace(/(^|[\s\p{P}])\p{M}+/gu, '$1')
+      .replace(/\p{M}{3,}/gu, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function extractJson(text) {
+    if (!text) return null;
+    try { return JSON.parse(text); } catch (e) { /* 아래에서 다시 시도 */ }
+    const m = String(text).match(/\{[\s\S]*\}/);
+    if (m) { try { return JSON.parse(m[0]); } catch (e) { return null; } }
+    return null;
+  }
+
+  /** Gemini 응답 → 화면에 띄울 풍선 목록 (잘못된 값은 걸러냄) */
+  function parseResult(apiJson) {
+    const parts = (((apiJson || {}).candidates || [])[0] || {}).content;
+    const text = ((parts && parts.parts) || []).map((p) => p.text || '').join('');
+    const data = extractJson(text) || {};
+    const items = (Array.isArray(data.items) ? data.items : [])
+      .map((it) => {
+        const kind = it && it.kind === 'sound' ? 'sound' : 'speech';
+        const speaker = kind === 'sound' ? 0 : clampSpeaker(it.speaker || 1) || 1;
+        const t = cleanText(it && it.text);
+        const tr = cleanText(it && it.translation);
+        return {
+          kind,
+          speaker,
+          shape: SHAPES[speaker],
+          text: t,
+          lang: String((it && it.lang) || '').trim().slice(0, 12),
+          translation: tr && tr !== t ? tr : '',
+          alert: Boolean(it && it.alert),
+          alertReason: String((it && it.alert_reason) || '').trim(),
+          start: Number(it && it.start),
+          end: Number(it && it.end),
+        };
+      })
+      .filter((it) => it.text);
+    const speakers = (Array.isArray(data.speakers) ? data.speakers : [])
+      .filter((s) => s && s.voice != null)
+      .map((s) => ({ id: clampSpeaker(s.id), voice: String(s.voice) }));
+    return { items, speakers };
+  }
+
+  function apiUrl(model, key) {
+    return `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+  }
+
+  /** 순서 보장 큐: 여러 요청이 동시에 돌아도 말한 순서대로 화면에 표시 */
+  class OrderedQueue {
+    constructor(onReady) { this.next = 0; this.done = new Map(); this.onReady = onReady; this.seq = 0; }
+    ticket() { return this.seq++; }
+    resolve(n, value) {
+      this.done.set(n, value);
+      while (this.done.has(this.next)) {
+        const v = this.done.get(this.next);
+        this.done.delete(this.next);
+        this.next++;
+        if (v) this.onReady(v);
+      }
+    }
+  }
+
+  return {
+    TARGET_RATE, SHAPES, SHAPE_SYMBOL, RESPONSE_SCHEMA,
+    downsample, encodeWav, bytesToBase64, rms, Segmenter, SpeakerBook, VoiceRefs, clampSpeaker,
+    buildPrompt, buildRequest, parseResult, extractJson, apiUrl, OrderedQueue, cleanText, Dedupe, similarity,
+  };
+});
