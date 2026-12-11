@@ -1,5 +1,5 @@
 // 소리풍선 오프라인 캐시 (화면 파일만 저장 — 음성·자막은 저장하지 않음)
-const CACHE = 'soundbubble-v3';
+const CACHE = 'soundbubble-v4';
 const FILES = ['./', 'index.html', 'styles.css', 'core.js', 'langs.js', 'app.js', 'worklet.js', 'diarize.js', 'speaker-worker.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => {

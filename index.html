@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://generativelanguage.googleapis.com; media-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://generativelanguage.googleapis.com https://open.er-api.com https://api.frankfurter.app; media-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <meta name="theme-color" content="#0a1530" />
   <meta name="description" content="주변 사람들의 말소리를 화자별 풍선 자막으로 보여주고 내 언어로 번역해 주는 앱" />
   <title>소리풍선 SoundBubble</title>
@@ -25,6 +25,7 @@
     <div id="emptyHint" class="empty-hint">
       <div class="empty-shapes" aria-hidden="true"><span class="sh s1">●</span><span class="sh s2">▲</span><span class="sh s3">■</span></div>
       <p data-i18n="emptyHint">주변에서 말소리가 들리면 사람마다 다른 모양의 풍선으로 떠올라요.</p>
+      <button id="demoBtn" class="link-btn" type="button" data-i18n="demo">예시 보기</button>
     </div>
   </main>
 
@@ -37,7 +38,7 @@
       <span class="mic-icon" aria-hidden="true">🎙️</span>
       <span class="mic-label" id="micLabel" data-i18n="start">듣기 시작</span>
     </button>
-    <button id="demoBtn" class="side-btn" type="button" data-i18n="demo">예시 보기</button>
+    <button id="replyBtn" class="side-btn reply-btn" type="button">✍️ <span data-i18n="reply">대답하기</span></button>
   </footer>
 
   <!-- 첫 실행 안내 -->
@@ -78,6 +79,8 @@
       <label class="field"><span data-i18n="sensitivity">소리 감도</span><input id="sSens" type="range" min="0" max="1" step="0.05" /></label>
       <label class="field"><span data-i18n="fontSize">글자 크기</span><input id="sFont" type="range" min="14" max="30" step="1" /></label>
       <label class="field"><span data-i18n="apiKey">Gemini API 키</span><input id="sKey" type="password" autocomplete="off" spellcheck="false" placeholder="AIza…" /></label>
+      <label class="field"><span data-i18n="myNames">내 이름 (부르면 진동·깜빡임으로 알림, 쉼표로 여러 개)</span><input id="sNames" type="text" autocomplete="off" data-i18n-ph="myNamesPh" placeholder="예: 민수, 민수야, Minsu" /></label>
+      <label class="field"><span data-i18n="myCurrency">내 통화 (들린 가격을 이 돈으로 환산)</span><select id="sCurrency"></select></label>
       <label class="field"><span data-i18n="model">AI 모델</span><input id="sModel" type="text" spellcheck="false" /></label>
       <div class="sheet-actions">
         <button id="sForget" class="ghost danger" type="button" data-i18n="forgetKey">키 지우기</button>
@@ -99,6 +102,37 @@
       <div class="sheet-actions"><button id="whoCancel" class="ghost" type="button" data-i18n="cancel">취소</button></div>
     </div>
   </section>
+
+  <!-- ③ 글자 → 현지어 소리 대답 -->
+  <section id="reply" class="sheet" role="dialog" aria-modal="true" aria-labelledby="rTitle" hidden>
+    <div class="sheet-card">
+      <h2 id="rTitle" data-i18n="replyTitle">글로 쓰면 현지어 소리로 말해 줘요</h2>
+      <label class="field"><span data-i18n="replyLang">말할 언어</span><select id="rLang"></select></label>
+      <textarea id="rText" class="reply-text" rows="2" maxlength="300" data-i18n-ph="replyPh" placeholder="할 말을 쓰세요"></textarea>
+      <div id="rChips" class="chips"></div>
+      <div id="rOutWrap" class="reply-out" hidden>
+        <div id="rOut" class="reply-out-text"></div>
+        <div class="reply-out-btns">
+          <button id="rAgain" class="ghost" type="button" data-i18n="again">🔁 다시 듣기</button>
+          <button id="rBig" class="ghost" type="button" data-i18n="bigShow">🖥️ 크게 보여주기</button>
+        </div>
+      </div>
+      <p id="rMsg" class="msg" role="status"></p>
+      <div class="sheet-actions">
+        <button id="rClose" class="ghost" type="button" data-i18n="done">완료</button>
+        <button id="rSpeak" class="primary" type="button" data-i18n="speak">🔊 번역해서 말하기</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 상대에게 크게 보여주기 -->
+  <div id="bigShow" class="big-show" role="dialog" aria-modal="true" hidden>
+    <div id="bigText" class="big-text"></div>
+    <div class="big-hint" data-i18n="tapToClose">화면을 누르면 닫혀요</div>
+  </div>
+
+  <!-- 이름 부름 알림 깜빡임 -->
+  <div id="flash" class="flash" aria-hidden="true"></div>
 
   <script src="core.js"></script>
   <script src="diarize.js"></script>

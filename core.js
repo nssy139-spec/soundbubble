@@ -260,18 +260,33 @@
             translation: { type: 'STRING' },
             alert: { type: 'BOOLEAN' },
             alert_reason: { type: 'STRING' },
+            called: { type: 'BOOLEAN' },
+            prices: {
+              type: 'ARRAY',
+              items: { type: 'OBJECT', properties: { amount: { type: 'NUMBER' }, currency: { type: 'STRING' } }, required: ['amount', 'currency'] },
+            },
             start: { type: 'NUMBER' },
             end: { type: 'NUMBER' },
             turn: { type: 'INTEGER' },
           },
           // 번역을 빼먹지 않도록 필수 + 순서 지정 (실험: 번역 누락 6/12 → 0/18)
           required: ['turn', 'start', 'kind', 'lang', 'text', 'translation', 'speaker'],
-          propertyOrdering: ['turn', 'start', 'kind', 'lang', 'text', 'translation', 'alert', 'alert_reason', 'speaker', 'end'],
+          propertyOrdering: ['turn', 'start', 'kind', 'lang', 'text', 'translation', 'prices', 'called', 'alert', 'alert_reason', 'speaker', 'end'],
         },
       },
     },
     required: ['items'],
   };
+
+  // 가격 추출·내 이름 부름 감지 규칙 (두 모드 공통)
+  function extraRules(opts) {
+    const rules = ['7. "prices": every money amount said in the sentence as {"amount": number, "currency": ISO 4217 code}. Infer the currency from words and context (e.g. "fifty dollars" → 50 USD, "만원" → 10000 KRW, "500 baht" → 500 THB). [] if none.'];
+    const names = (opts && opts.myNames) || [];
+    if (names.length) {
+      rules.push(`8. "called": true only if someone calls or addresses the listener by name — the listener is called: ${names.map((n) => JSON.stringify(n)).join(', ')} (also count nicknames, honorifics like -야/-씨/Mr., and other spellings). Otherwise false.`);
+    }
+    return rules;
+  }
 
   function buildPrompt(opts) {
     const target = opts.targetName || 'English';
@@ -295,6 +310,7 @@
       `4. Important non-speech sounds (siren, car horn, alarm, doorbell/knock, dog barking, baby crying, glass breaking, shouting, announcement chime) → kind "sound", speaker 0, text = very short description in ${target}. Only report a sound you can clearly identify; steady hiss, hum, rumble, crowd murmur, music and background noise are NOT sounds to report (never call noise an alarm).`,
       `5. "alert": true ONLY when the words themselves clearly say the listener is in danger or being cheated (e.g. "he is ripping you off", "watch out", "thief", "fire", a threat) or for emergency sounds (siren, alarm, glass breaking). A price, a greeting, "hey" or a raised voice alone is NOT an alert. "alert_reason": one short sentence in ${target}.`,
       '6. "lang": BCP-47 code of the utterance (e.g. ko, en, ja). "start"/"end": seconds from the beginning of the NEW CLIP. Keep items in spoken order.',
+      ...extraRules(opts),
       '',
       spoken,
       'Known speakers so far:',
@@ -322,6 +338,7 @@
       `4. Important non-speech sounds (siren, car horn, alarm, doorbell/knock, dog barking, baby crying, glass breaking, shouting, announcement chime) → kind "sound", speaker 0, text = very short description in ${target}. Only report a sound you can clearly identify; steady hiss, hum, rumble, crowd murmur, music and background noise are NOT sounds to report (never call noise an alarm).`,
       `5. "alert": true ONLY when the words themselves clearly say the listener is in danger or being cheated (e.g. "he is ripping you off", "watch out", "thief", "fire", a threat) or for emergency sounds (siren, alarm, glass breaking). A price, a greeting, "hey" or a raised voice alone is NOT an alert. "alert_reason": one short sentence in ${target}.`,
       '6. "lang": BCP-47 code (e.g. ko, en, ja). Keep items in spoken order. If nothing is intelligible return "items": [].',
+      ...extraRules(opts),
       '',
       spoken,
     ].join('\n');
@@ -421,6 +438,8 @@
           translation: tr && tr !== t ? tr : '',
           alert: Boolean(it && it.alert),
           alertReason: String((it && it.alert_reason) || '').trim(),
+          called: Boolean(it && it.called),
+          prices: cleanPrices(it && it.prices),
           start: Number(it && it.start),
           end: Number(it && it.end),
           turnIndex,
@@ -453,7 +472,102 @@
     }
   }
 
+  // ── 내 이름 부름 감지 ─────────────────────────────────
+  function parseNames(str) {
+    return String(str || '').split(/[,，、;\n]/).map((s) => s.trim()).filter((s) => s.length >= 1).slice(0, 8);
+  }
+  function normName(s) { return String(s || '').toLowerCase().replace(/[\s\-·.,'’]/g, ''); }
+  /** 문장에 내 이름(2글자 이상)이 들어 있는지 — 띄어쓰기·대소문자 무시, '민수야'·'민수씨'도 잡힘 */
+  function mentionsName(text, names) {
+    const t = normName(text);
+    return (names || []).some((n) => { const k = normName(n); return k.length >= 2 && t.includes(k); });
+  }
+
+  // ── 가격·통화 ─────────────────────────────────────────
+  const REGION_CURRENCY = {
+    KR: 'KRW', US: 'USD', JP: 'JPY', CN: 'CNY', TW: 'TWD', HK: 'HKD', MO: 'MOP', GB: 'GBP', CA: 'CAD', AU: 'AUD', NZ: 'NZD',
+    TH: 'THB', VN: 'VND', PH: 'PHP', ID: 'IDR', MY: 'MYR', SG: 'SGD', IN: 'INR', RU: 'RUB', TR: 'TRY', MX: 'MXN', BR: 'BRL',
+    CH: 'CHF', SE: 'SEK', NO: 'NOK', DK: 'DKK', PL: 'PLN', CZ: 'CZK', HU: 'HUF', AE: 'AED', SA: 'SAR', IL: 'ILS', ZA: 'ZAR',
+    EG: 'EGP', AR: 'ARS', CL: 'CLP', CO: 'COP', PE: 'PEN', UA: 'UAH', KZ: 'KZT', MN: 'MNT', KH: 'KHR', LA: 'LAK', MM: 'MMK',
+    NP: 'NPR', LK: 'LKR', PK: 'PKR', BD: 'BDT', QA: 'QAR', KW: 'KWD', MA: 'MAD', KE: 'KES', NG: 'NGN', IS: 'ISK', RO: 'RON', BG: 'BGN',
+  };
+  const EURO_REGIONS = ['DE', 'FR', 'IT', 'ES', 'NL', 'BE', 'AT', 'PT', 'FI', 'IE', 'GR', 'SK', 'SI', 'EE', 'LV', 'LT', 'LU', 'MT', 'CY', 'HR'];
+  const LANG_CURRENCY = {
+    ko: 'KRW', ja: 'JPY', zh: 'CNY', th: 'THB', vi: 'VND', id: 'IDR', ms: 'MYR', hi: 'INR', ru: 'RUB', tr: 'TRY', de: 'EUR', fr: 'EUR',
+    it: 'EUR', es: 'EUR', nl: 'EUR', pt: 'EUR', el: 'EUR', fi: 'EUR', pl: 'PLN', cs: 'CZK', hu: 'HUF', sv: 'SEK', da: 'DKK', no: 'NOK',
+    he: 'ILS', ar: 'SAR', uk: 'UAH', en: 'USD', fil: 'PHP', mn: 'MNT', km: 'KHR', lo: 'LAK', my: 'MMK', ne: 'NPR', bn: 'BDT', ur: 'PKR',
+  };
+  const CURRENCIES = Array.from(new Set(Object.values(REGION_CURRENCY).concat(['EUR']))).sort();
+
+  /** 휴대폰 언어 설정(ko-KR, en-US, pt-BR…) → 내 통화 */
+  function guessCurrency(locale) {
+    const m = /^([a-z]{2,3})(?:-[A-Za-z]{4})?(?:-([A-Z]{2}))?/.exec(String(locale || ''));
+    if (!m) return 'USD';
+    const region = m[2];
+    if (region) {
+      if (EURO_REGIONS.includes(region)) return 'EUR';
+      if (REGION_CURRENCY[region]) return REGION_CURRENCY[region];
+    }
+    return LANG_CURRENCY[m[1]] || 'USD';
+  }
+
+  function cleanPrices(list) {
+    return (Array.isArray(list) ? list : [])
+      .map((p) => ({ amount: Number(p && p.amount), currency: String((p && p.currency) || '').toUpperCase().trim() }))
+      .filter((p) => Number.isFinite(p.amount) && p.amount > 0 && p.amount < 1e12 && /^[A-Z]{3}$/.test(p.currency))
+      .slice(0, 3);
+  }
+
+  /** rates = 내 통화 1단위가 각 통화로 얼마인지 {USD: 0.00073, …} → amount(from) 를 내 통화로 */
+  function convert(amount, from, home, rates) {
+    if (from === home) return amount;
+    const r = rates && rates[from];
+    return r > 0 ? amount / r : null;
+  }
+
+  function formatMoney(value, currency, locale) {
+    try {
+      const whole = value >= 100 || Number.isInteger(value);
+      return new Intl.NumberFormat(locale || 'en', { style: 'currency', currency, minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: whole ? 0 : 2 }).format(value);
+    } catch (e) {
+      return `${Math.round(value)} ${currency}`;
+    }
+  }
+
+  // ── 대답 번역 (글자 → 현지어) ─────────────────────────
+  function buildTranslateRequest(text, targetName) {
+    return {
+      contents: [{ role: 'user', parts: [{ text: [
+        `Translate the message below into ${targetName}, the way a polite local would say it out loud (short, natural, spoken style).`,
+        'Keep names, numbers and addresses exactly. Return only the translation.',
+        '',
+        `MESSAGE: ${String(text || '').slice(0, 500)}`,
+      ].join('\n') }] }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema: { type: 'OBJECT', properties: { translation: { type: 'STRING' } }, required: ['translation'] },
+        maxOutputTokens: 512,
+      },
+    };
+  }
+  function parseTranslate(apiJson) {
+    const parts = (((apiJson || {}).candidates || [])[0] || {}).content;
+    const text = ((parts && parts.parts) || []).map((p) => p.text || '').join('');
+    const data = extractJson(text) || {};
+    return cleanText(data.translation || '');
+  }
+
+  /** 소리로 읽을 언어 코드 → 음성 합성용 BCP-47 (ko → ko-KR 등) */
+  const TTS_LOCALE = {
+    ko: 'ko-KR', en: 'en-US', ja: 'ja-JP', 'zh-CN': 'zh-CN', 'zh-TW': 'zh-TW', es: 'es-ES', fr: 'fr-FR', de: 'de-DE', it: 'it-IT',
+    'pt-BR': 'pt-BR', 'pt-PT': 'pt-PT', ru: 'ru-RU', ar: 'ar-SA', hi: 'hi-IN', th: 'th-TH', vi: 'vi-VN', id: 'id-ID', ms: 'ms-MY',
+    tr: 'tr-TR', nl: 'nl-NL', pl: 'pl-PL', sv: 'sv-SE', uk: 'uk-UA', el: 'el-GR', he: 'he-IL', fil: 'fil-PH', cs: 'cs-CZ', hu: 'hu-HU',
+  };
+  function ttsLocale(code) { return TTS_LOCALE[code] || code; }
+
   return {
+    parseNames, mentionsName, guessCurrency, cleanPrices, convert, formatMoney, CURRENCIES,
+    buildTranslateRequest, parseTranslate, ttsLocale,
     TARGET_RATE, SHAPES, SHAPE_SYMBOL, RESPONSE_SCHEMA,
     downsample, encodeWav, bytesToBase64, rms, Segmenter, SpeakerBook, VoiceRefs, clampSpeaker,
     buildPrompt, buildTurnPrompt, buildRequest, parseResult, pickTurn, extractJson, apiUrl, OrderedQueue, cleanText, Dedupe, similarity,

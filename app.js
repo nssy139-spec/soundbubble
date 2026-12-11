@@ -25,7 +25,11 @@
       needHttps: '마이크는 https 주소에서만 켜져요.', keyBad: 'API 키가 맞지 않아요. 설정에서 키를 확인해 주세요.',
       quota: '무료 사용량이 잠시 꽉 찼어요. 몇 초 뒤 자동으로 다시 시도해요.', netErr: '인터넷 연결이 불안정해요. 다시 시도하는 중…',
       listening: '듣는 중… 말소리가 나면 풍선이 떠올라요', demoOn: '예시 장면: 해외에서 택시를 타려는 순간',
-      wait: '글자로 바꾸는 중', speaking: '말하는 중…', voiceLoading: '목소리 구분 모델 준비 중… (처음 한 번 약 23MB 내려받기)', voiceReady: '목소리 구분 준비 완료 — 사람마다 다른 풍선으로 나눠요',
+      wait: '글자로 바꾸는 중', speaking: '말하는 중…',
+      calledYou: '누가 나를 부르고 있어요!', reply: '대답하기', replyTitle: '글로 쓰면 현지어 소리로 말해 줘요', replyLang: '말할 언어',
+      replyPh: '할 말을 쓰세요 (예: 공항까지 얼마예요?)', speak: '🔊 번역해서 말하기', again: '🔁 다시 듣기', bigShow: '🖥️ 크게 보여주기',
+      translating: '번역하는 중…', noVoice: '이 휴대폰에 그 언어 목소리가 없어 기본 목소리로 읽어요. 화면을 크게 보여주세요.', noTts: '이 브라우저는 소리 읽기를 지원하지 않아요. 화면을 크게 보여주세요.',
+      myNames: '내 이름 (부르면 진동·깜빡임으로 알림, 쉼표로 여러 개)', myNamesPh: '예: 민수, 민수야, Minsu', myCurrency: '내 통화 (들린 가격을 이 돈으로 환산)', tapToClose: '화면을 누르면 닫혀요', voiceLoading: '목소리 구분 모델 준비 중… (처음 한 번 약 23MB 내려받기)', voiceReady: '목소리 구분 준비 완료 — 사람마다 다른 풍선으로 나눠요',
       voiceFail: '이 기기에서는 목소리 구분 모델을 못 써서 AI 추정으로 구분해요 (정확도 낮음)', whoAsk: '누가 말했나요? (고치면 다음부터 더 정확해져요)', other: '그 외', cancel: '취소', unsupported: '이 브라우저는 마이크 녹음을 지원하지 않아요. 최신 크롬·사파리를 써 주세요.',
     },
     en: {
@@ -46,7 +50,11 @@
       needHttps: 'The microphone only works on an https address.', keyBad: 'The API key was rejected. Please check it in Settings.',
       quota: 'Free quota is busy. Retrying automatically in a few seconds.', netErr: 'Connection is unstable. Retrying…',
       listening: 'Listening… bubbles appear when someone talks', demoOn: 'Demo: about to take a taxi abroad',
-      wait: 'transcribing', speaking: 'Someone is talking…', voiceLoading: 'Preparing voice separation… (one-time ~23 MB download)', voiceReady: 'Voice separation ready — each person gets their own bubble',
+      wait: 'transcribing', speaking: 'Someone is talking…',
+      calledYou: 'Someone is calling you!', reply: 'Reply', replyTitle: 'Type it and I will say it in the local language', replyLang: 'Speak in',
+      replyPh: 'Type what you want to say', speak: '🔊 Translate & speak', again: '🔁 Play again', bigShow: '🖥️ Show big',
+      translating: 'Translating…', noVoice: 'No voice for that language on this phone — using the default voice. Show the screen instead.', noTts: 'This browser cannot speak text. Show the screen instead.',
+      myNames: 'My name (vibrate + flash when called; comma-separate)', myNamesPh: 'e.g. Alex, Alexander', myCurrency: 'My currency (convert prices I hear)', tapToClose: 'Tap to close', voiceLoading: 'Preparing voice separation… (one-time ~23 MB download)', voiceReady: 'Voice separation ready — each person gets their own bubble',
       voiceFail: 'Voice model unavailable on this device — using AI guessing instead (less accurate)', whoAsk: 'Who said this? (corrections improve the next bubbles)', other: 'Other', cancel: 'Cancel', unsupported: 'This browser cannot record audio. Please use a recent Chrome or Safari.',
     },
   };
@@ -70,6 +78,9 @@
     key: store.get('key', ''),
     model: store.get('model', DEFAULT_MODELS[0]),
     welcomed: store.get('welcomed', false),
+    names: store.get('names', ''),                                   // 내 이름 (부르면 알림)
+    currency: store.get('currency', C.guessCurrency(navigator.language)), // 내 통화 (가격 환산)
+    replyLang: store.get('replyLang', ''),                           // 대답할 언어 (비우면 자동)
   };
   const save = () => Object.entries(S).forEach(([k, v]) => store.set(k, v));
 
@@ -90,6 +101,7 @@
     document.documentElement.lang = uiLang;
     document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = T(el.dataset.i18n); });
     document.querySelectorAll('[data-i18n-aria]').forEach((el) => el.setAttribute('aria-label', T(el.dataset.i18nAria)));
+    document.querySelectorAll('[data-i18n-ph]').forEach((el) => el.setAttribute('placeholder', T(el.dataset.i18nPh)));
     document.title = `${T('appName')} SoundBubble`;
   }
 
@@ -152,6 +164,14 @@
     if (it.translation && S.showOriginal) {
       const o = document.createElement('div'); o.className = 'orig'; o.textContent = it.text;
       b.append(o);
+    }
+    if (it.lang) b.dataset.lang = it.lang;
+    addPrices(b, it.prices);
+    if (isCalled(it)) {
+      b.classList.add('called');
+      const c = document.createElement('div'); c.className = 'call-tag'; c.textContent = `📣 ${T('calledYou')}`;
+      b.prepend(c);
+      callAlert(it.speaker);
     }
     if (it.alert) {
       const w = document.createElement('div'); w.className = 'warn';
@@ -273,6 +293,7 @@
       voices: book.voices,
       recent: book.recent,
       refs: refs.list(),
+      myNames: C.parseNames(S.names),
     };
   }
 
@@ -508,7 +529,7 @@
     const src = ctx.createMediaStreamSource(stream);
     const node = new AudioWorkletNode(ctx, 'sb-capture');
     const seg = new C.Segmenter({ sampleRate: ctx.sampleRate, sensitivity: S.sens, onSegment, onSpeechStart, silenceEnd: 0.6, maxSeconds: 6 });
-    node.port.onmessage = (ev) => seg.push(ev.data);
+    node.port.onmessage = (ev) => { if (!speaking) seg.push(ev.data); };
     src.connect(node);
     // 일부 브라우저는 출력에 연결돼야 처리하므로 무음으로 연결
     const mute = ctx.createGain(); mute.gain.value = 0; node.connect(mute).connect(ctx.destination);
@@ -557,8 +578,8 @@
     const en = /^en/.test(S.lang);
     const tr = (k, e) => (ko ? k : en ? '' : e);
     const steps = [
-      { speaker: 1, text: "Downtown? That'll be fifty dollars, cash only.", lang: 'en', translation: tr('시내요? 50달러예요, 현금만 받아요.', '') },
-      { speaker: 2, text: 'Fifty?! He is ripping off that tourist. It is fifteen with the meter.', lang: 'en', translation: tr('50달러?! 저 사람 관광객한테 바가지 씌우네. 미터기로 가면 15달러인데.', ''),
+      { speaker: 1, text: "Downtown? That'll be fifty dollars, cash only.", lang: 'en', translation: tr('시내요? 50달러예요, 현금만 받아요.', ''), prices: [{ amount: 50, currency: 'USD' }] },
+      { speaker: 2, text: 'Fifty?! He is ripping off that tourist. It is fifteen with the meter.', lang: 'en', translation: tr('50달러?! 저 사람 관광객한테 바가지 씌우네. 미터기로 가면 15달러인데.', ''), prices: [{ amount: 50, currency: 'USD' }, { amount: 15, currency: 'USD' }],
         alert: true, alertReason: ko ? '요금을 부풀려 부르는 바가지일 수 있어요. 미터기 사용을 요청하세요.' : 'Possible overcharge. Ask for the meter.' },
       { speaker: 0, kind: 'sound', text: ko ? '자동차 경적 소리' : 'Car horn' },
       { speaker: 3, text: 'Excuse me, I think you dropped your wallet.', lang: 'en', translation: tr('저기요, 지갑 떨어뜨리신 것 같아요.', '') },
@@ -568,7 +589,7 @@
     names[2] = ko ? '지나가던 현지인' : 'Passer-by';
     steps.forEach((s, i) => setTimeout(() => {
       const kind = s.kind || 'speech';
-      renderResult({ items: [{ kind, speaker: s.speaker, shape: C.SHAPES[s.speaker], text: s.text, lang: s.lang || '', translation: s.translation || '', alert: !!s.alert, alertReason: s.alertReason || '' }], speakers: [] });
+      renderResult({ items: [{ kind, speaker: s.speaker, shape: C.SHAPES[s.speaker], text: s.text, lang: s.lang || '', translation: s.translation || '', alert: !!s.alert, alertReason: s.alertReason || '', prices: s.prices || [] }], speakers: [] });
     }, 600 + i * 1700));
   }
 
@@ -577,6 +598,156 @@
     $('emptyHint').hidden = false;
     book.reset(); refs.reset(); dedupe.reset(); diarizer.reset(); lastSpeaker = 0; seen.clear(); jobs.length = 0; livePh = null; Object.keys(names).forEach((k) => delete names[k]);
     renderLegend();
+  }
+
+  // ── ① 내 이름 부름 알림 ──
+  let lastCallAt = 0;
+  function isCalled(it) {
+    if (it.kind !== 'speech') return false;
+    const names = C.parseNames(S.names);
+    if (!names.length) return false;
+    return it.called || C.mentionsName(it.text, names) || C.mentionsName(it.translation, names);
+  }
+  function callAlert(speaker) {
+    const now = Date.now();
+    if (now - lastCallAt < 5000) return;  // 같은 부름에 연속 알림 방지
+    lastCallAt = now;
+    if (navigator.vibrate) navigator.vibrate([500, 150, 500, 150, 500]);
+    const f = $('flash');
+    f.classList.remove('on'); void f.offsetWidth; f.classList.add('on'); // 초당 2번, 3회만 깜빡임 (광과민 안전 기준 이하)
+    notice(`📣 ${T('calledYou')} — ${C.SHAPE_SYMBOL[C.SHAPES[speaker]] || ''} ${speakerName(speaker)}`, false, 7000);
+  }
+
+  // ── ② 가격 자동 환산 ──
+  let ratesP = null;
+  function getRates() {
+    if (ratesP) return ratesP;
+    const base = S.currency;
+    const cached = store.get('rates', null);
+    if (cached && cached.base === base && Date.now() - cached.t < 12 * 3600 * 1000) return (ratesP = Promise.resolve(cached.rates));
+    const saveRates = (rates) => { store.set('rates', { base, t: Date.now(), rates }); return rates; };
+    ratesP = fetch(`https://open.er-api.com/v6/latest/${encodeURIComponent(base)}`, { referrerPolicy: 'no-referrer' })
+      .then((r) => r.json())
+      .then((j) => { if (j.result !== 'success' || !j.rates) throw new Error('rates'); return saveRates(j.rates); })
+      .catch(() => fetch(`https://api.frankfurter.app/latest?from=${encodeURIComponent(base)}`, { referrerPolicy: 'no-referrer' })
+        .then((r) => r.json())
+        .then((j) => { if (!j.rates) throw new Error('rates'); return saveRates({ ...j.rates, [base]: 1 }); }))
+      .catch(() => { ratesP = null; return cached && cached.base === base ? cached.rates : null; }); // 인터넷이 안 되면 예전 환율이라도
+    return ratesP;
+  }
+  function addPrices(b, prices) {
+    if (!prices || !prices.length) return;
+    const line = document.createElement('div'); line.className = 'price';
+    b.append(line);
+    const uiLocale = uiLang === 'ko' ? 'ko-KR' : navigator.language || 'en';
+    const render = (rates) => {
+      line.textContent = prices.map((p) => {
+        const orig = C.formatMoney(p.amount, p.currency, uiLocale);
+        if (p.currency === S.currency) return `💰 ${orig}`;
+        const v = rates ? C.convert(p.amount, p.currency, S.currency, rates) : null;
+        return v == null ? `💰 ${orig}` : `💱 ${orig} ≈ ${C.formatMoney(v, S.currency, uiLocale)}`;
+      }).join('   ');
+    };
+    render(null);
+    getRates().then(render);
+  }
+
+  // ── ③ 글자 → 현지어 소리 대답 ──
+  let speaking = false;
+  let lastReply = { text: '', lang: '' };
+  const PHRASES = {
+    ko: ['미터기 켜 주세요', '얼마예요?', '천천히 말해 주세요', '다시 한 번 말해 주세요', '저는 잘 듣지 못해요. 화면을 봐 주세요', '글로 써 주실 수 있나요?', '화장실이 어디예요?', '도와주세요', '괜찮아요, 고마워요'],
+    en: ['Please turn on the meter', 'How much is it?', 'Please speak slowly', 'Could you say that again?', "I can't hear well. Please look at my screen", 'Could you write it down?', 'Where is the restroom?', 'Please help me', "I'm fine, thank you"],
+  };
+  const base = (code) => String(code || '').split('-')[0].toLowerCase();
+
+  /** 대답할 언어: 직접 고른 언어 > '주변에서 쓰는 언어' 설정 > 최근 들린 외국어 > 영어 */
+  function guessReplyLang() {
+    if (S.replyLang) return S.replyLang;
+    if (S.spoken) return S.spoken;
+    const counts = {};
+    [...document.querySelectorAll('.bubble[data-lang]')].slice(-12).forEach((b) => {
+      const l = b.dataset.lang;
+      if (l && base(l) !== base(S.lang)) counts[l] = (counts[l] || 0) + 1;
+    });
+    const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+    if (top) return SBLangs.CODES.find((c) => c === top[0]) || SBLangs.CODES.find((c) => base(c) === base(top[0])) || 'en';
+    return base(S.lang) === 'en' ? 'es' : 'en';
+  }
+
+  function openReply() {
+    fillLangSelect($('rLang'), guessReplyLang(), false);
+    const chips = $('rChips');
+    chips.replaceChildren();
+    (PHRASES[uiLang] || PHRASES.en).forEach((p) => {
+      const c = document.createElement('button');
+      c.type = 'button'; c.className = 'chip-btn'; c.textContent = p;
+      c.addEventListener('click', () => { $('rText').value = p; replySpeak(); });
+      chips.append(c);
+    });
+    $('rMsg').textContent = '';
+    $('reply').hidden = false;
+    setTimeout(() => $('rText').focus(), 50);
+  }
+
+  async function translateForReply(text, target) {
+    if (base(target) === base(S.lang)) return text;
+    if (!S.key) throw Object.assign(new Error('key'), { kind: 'key' });
+    const out = C.parseTranslate(await callGemini(C.buildTranslateRequest(text, SBLangs.englishName(target))));
+    if (!out) throw new Error('empty');
+    return out;
+  }
+
+  function pickVoice(lang) {
+    const want = C.ttsLocale(lang).toLowerCase();
+    const voices = (window.speechSynthesis && speechSynthesis.getVoices()) || [];
+    const norm = (v) => String(v.lang || '').replace('_', '-').toLowerCase();
+    return voices.find((v) => norm(v) === want) || voices.find((v) => base(norm(v)) === base(want)) || null;
+  }
+
+  function speakText(text, lang) {
+    if (!('speechSynthesis' in window)) { $('rMsg').textContent = T('noTts'); return; }
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = C.ttsLocale(lang);
+    const v = pickVoice(lang);
+    if (v) u.voice = v; else $('rMsg').textContent = T('noVoice');
+    u.rate = 0.95;
+    // 내가 튼 소리를 다시 받아 적지 않도록 말하는 동안 마이크 처리 잠시 멈춤
+    speaking = true;
+    if (livePh) { livePh.remove(); livePh = null; }
+    const done = () => setTimeout(() => { speaking = false; }, 600);
+    u.onend = done; u.onerror = done;
+    speechSynthesis.speak(u);
+  }
+
+  async function replySpeak() {
+    const text = $('rText').value.trim();
+    if (!text) { $('rText').focus(); return; }
+    const target = $('rLang').value;
+    S.replyLang = target; save();
+    $('rMsg').textContent = T('translating');
+    $('rSpeak').disabled = true;
+    try {
+      const out = await translateForReply(text, target);
+      lastReply = { text: out, lang: target };
+      $('rOut').textContent = out;
+      $('rOut').lang = C.ttsLocale(target);
+      $('rOutWrap').hidden = false;
+      $('rMsg').textContent = '';
+      speakText(out, target);
+    } catch (e) {
+      $('rMsg').textContent = e.kind === 'key' ? T('needKey') : e.kind === 'quota' ? T('quota') : T('netErr');
+    } finally {
+      $('rSpeak').disabled = false;
+    }
+  }
+
+  function showBig() {
+    if (!lastReply.text) return;
+    $('bigText').textContent = lastReply.text;
+    $('bigText').lang = C.ttsLocale(lastReply.lang);
+    $('bigShow').hidden = false;
   }
 
   // ── 시트 ──
@@ -591,6 +762,11 @@
     fillLangSelect($('sSpoken'), S.spoken, true);
     $('sOriginal').checked = S.showOriginal; $('sVibrate').checked = S.vibrate;
     $('sSens').value = S.sens; $('sFont').value = S.font; $('sKey').value = S.key; $('sModel').value = S.model;
+    $('sNames').value = S.names;
+    const cur = $('sCurrency'); cur.replaceChildren();
+    C.CURRENCIES.forEach((c) => cur.add(new Option(c, c)));
+    if (!C.CURRENCIES.includes(S.currency)) cur.add(new Option(S.currency, S.currency));
+    cur.value = S.currency;
     $('settings').hidden = false;
   }
 
@@ -607,6 +783,8 @@
     S.lang = $('sLang').value; S.spoken = $('sSpoken').value; S.showOriginal = $('sOriginal').checked; S.vibrate = $('sVibrate').checked;
     S.sens = Number($('sSens').value); S.font = Number($('sFont').value); S.key = $('sKey').value.trim();
     S.model = $('sModel').value.trim() || DEFAULT_MODELS[0]; activeModel = '';
+    S.names = $('sNames').value.trim().slice(0, 120);
+    if ($('sCurrency').value !== S.currency) { S.currency = $('sCurrency').value; ratesP = null; }
     if (audio) audio.seg.sensitivity = S.sens;
     save(); refreshChrome(); $('settings').hidden = true;
   });
@@ -621,7 +799,15 @@
   $('micBtn').addEventListener('click', () => (audio ? stop() : start()));
   $('clearBtn').addEventListener('click', clearAll);
   $('demoBtn').addEventListener('click', demo);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('settings').hidden = true; } });
+  $('replyBtn').addEventListener('click', openReply);
+  $('rSpeak').addEventListener('click', replySpeak);
+  $('rText').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); replySpeak(); } });
+  $('rAgain').addEventListener('click', () => lastReply.text && speakText(lastReply.text, lastReply.lang));
+  $('rBig').addEventListener('click', showBig);
+  $('rClose').addEventListener('click', () => { $('reply').hidden = true; });
+  $('bigShow').addEventListener('click', () => { $('bigShow').hidden = true; });
+  if ('speechSynthesis' in window) speechSynthesis.getVoices(); // 목소리 목록 미리 불러오기
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { ['settings', 'reply', 'bigShow', 'whoSheet'].forEach((id) => { $(id).hidden = true; }); } });
 
   applyI18n();
   refreshChrome();
