@@ -152,6 +152,8 @@
       const o = opts || {};
       this.thr = o.threshold == null ? 0.4 : o.threshold;   // 이 이상 비슷하면 같은 사람
       this.maxSpk = o.maxSpeakers || 3;
+      this.minTurn = o.minTurn == null ? 1.4 : o.minTurn;            // 이보다 짧은 차례는 옆 사람에 합침
+      this.minNewSec = o.minNewSec == null ? 1.2 : o.minNewSec;      // 이보다 짧은 구간으로는 새 사람을 만들지 않음 (짧은 소음 방지)
       this.speakers = [];                                     // [{id, sum: Float32Array, n}]
     }
 
@@ -188,7 +190,17 @@
         const b = this._best(w.emb);
         return b.spk && b.sim >= this.thr ? { id: b.spk.id, sim: b.sim } : { id: 'new', sim: b.sim };
       });
-      // 2) 새 목소리 처리: 연속 2창 이상(또는 구간 전체)이면 새 사람, 1창짜리는 이웃 사람으로
+      // 2) 새 목소리 처리
+      //    - 구간 전체가 새 목소리 → 새 사람
+      //    - 아는 사람 목소리와 섞인 구간 → 새 목소리가 3창(약 2.25초) 이상 이어질 때만 새 사람
+      //      (실제 마이크에서 한 사람 목소리가 잠깐 흔들려 '새 사람'으로 착각하는 문제 방지)
+      //    - 그보다 짧으면 이웃 사람으로
+      const allNew = labels.every((l) => l.id === 'new');
+      const segSec = wins[wins.length - 1].end - wins[0].start;
+      if (allNew && segSec < this.minNewSec) {
+        // 짧은 소리(딸깍·짧은 소음·'네' 한마디)로는 사람을 새로 만들지 않음 → 0 = '모름' (화면에선 직전 사람)
+        return [{ start: 0, end: wins[wins.length - 1].end, speaker: 0, created: false, emb: mean(wins.map((w) => w.emb)), updateEmb: null }];
+      }
       for (let i = 0; i < labels.length; i++) {
         if (labels[i].id !== 'new') continue;
         let j = i;
@@ -197,7 +209,7 @@
         const neighbor = (i > 0 && labels[i - 1].id) || (j + 1 < labels.length && labels[j + 1].id) || null;
         let id;
         let created = false;
-        if (runLen >= 2 || !neighbor || labels.length === 1) {
+        if (allNew || runLen >= 3 || !neighbor) {
           const emb = mean(wins.slice(i, j + 1).map((w) => w.emb));
           id = this._newId();
           if (!id) { // 이미 3명 → 가장 비슷한 사람, 그래도 너무 다르면 '그 외(4)'
@@ -234,6 +246,30 @@
         const start = last ? (last.end > wins[i].start ? (wins[i].start + last.end) / 2 : wins[i].start) : 0;
         if (last) last.end = Math.max(last.start + 0.1, start);
         turns.push({ start, end: wins[i].end, speaker: id, embs: [wins[i].emb], sims: [labels[i].sim], created: !!labels[i].created });
+      }
+      // 4.5) 너무 짧은 차례(실제 마이크에서 한 사람 목소리가 흔들려 생기는 가짜 전환)는 옆 차례에 합침
+      for (let guard = 0; turns.length > 1 && guard < 20; guard++) {
+        const i = turns.findIndex((t) => t.end - t.start < this.minTurn);
+        if (i < 0) break;
+        const t = turns[i];
+        const prev = turns[i - 1], next = turns[i + 1];
+        const into = !prev ? next : !next ? prev : (prev.end - prev.start >= next.end - next.start ? prev : next);
+        into.start = Math.min(into.start, t.start);
+        into.end = Math.max(into.end, t.end);
+        if (t.created) { // 이 짧은 차례 때문에 임시로 생긴 사람은 취소
+          const s = this.speakers.find((x) => x.id === t.speaker);
+          if (s && s.tentative) this.speakers = this.speakers.filter((x) => x !== s);
+        }
+        turns.splice(i, 1);
+        // 합친 뒤 같은 사람끼리 붙어 있으면 하나로
+        for (let k = turns.length - 1; k > 0; k--) {
+          if (turns[k].speaker === turns[k - 1].speaker) {
+            turns[k - 1].end = turns[k].end;
+            turns[k - 1].embs = turns[k - 1].embs.concat(turns[k].embs);
+            turns[k - 1].sims = turns[k - 1].sims.concat(turns[k].sims);
+            turns.splice(k, 1);
+          }
+        }
       }
       // 사람 지문 갱신은 commit() 에서 (Gemini가 말소리를 확인한 차례만)
       return turns.map((t) => {

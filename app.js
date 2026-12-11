@@ -25,7 +25,7 @@
       needHttps: '마이크는 https 주소에서만 켜져요.', keyBad: 'API 키가 맞지 않아요. 설정에서 키를 확인해 주세요.',
       quota: '무료 사용량이 잠시 꽉 찼어요. 몇 초 뒤 자동으로 다시 시도해요.', netErr: '인터넷 연결이 불안정해요. 다시 시도하는 중…',
       listening: '듣는 중… 말소리가 나면 풍선이 떠올라요', demoOn: '예시 장면: 해외에서 택시를 타려는 순간',
-      wait: '변환 중…', voiceLoading: '목소리 구분 모델 준비 중… (처음 한 번 약 23MB 내려받기)', voiceReady: '목소리 구분 준비 완료 — 사람마다 다른 풍선으로 나눠요',
+      wait: '글자로 바꾸는 중', speaking: '말하는 중…', voiceLoading: '목소리 구분 모델 준비 중… (처음 한 번 약 23MB 내려받기)', voiceReady: '목소리 구분 준비 완료 — 사람마다 다른 풍선으로 나눠요',
       voiceFail: '이 기기에서는 목소리 구분 모델을 못 써서 AI 추정으로 구분해요 (정확도 낮음)', whoAsk: '누가 말했나요? (고치면 다음부터 더 정확해져요)', other: '그 외', cancel: '취소', unsupported: '이 브라우저는 마이크 녹음을 지원하지 않아요. 최신 크롬·사파리를 써 주세요.',
     },
     en: {
@@ -46,7 +46,7 @@
       needHttps: 'The microphone only works on an https address.', keyBad: 'The API key was rejected. Please check it in Settings.',
       quota: 'Free quota is busy. Retrying automatically in a few seconds.', netErr: 'Connection is unstable. Retrying…',
       listening: 'Listening… bubbles appear when someone talks', demoOn: 'Demo: about to take a taxi abroad',
-      wait: 'Transcribing…', voiceLoading: 'Preparing voice separation… (one-time ~23 MB download)', voiceReady: 'Voice separation ready — each person gets their own bubble',
+      wait: 'transcribing', speaking: 'Someone is talking…', voiceLoading: 'Preparing voice separation… (one-time ~23 MB download)', voiceReady: 'Voice separation ready — each person gets their own bubble',
       voiceFail: 'Voice model unavailable on this device — using AI guessing instead (less accurate)', whoAsk: 'Who said this? (corrections improve the next bubbles)', other: 'Other', cancel: 'Cancel', unsupported: 'This browser cannot record audio. Please use a recent Chrome or Safari.',
     },
   };
@@ -81,12 +81,9 @@
   const names = {};           // 화자 번호 → 사용자가 붙인 이름 (이번 세션만)
   const seen = new Set();     // 등장한 화자 번호
   let audio = null;           // {ctx, stream, node, seg}
-  let inflight = 0;
-  const waiting = [];
   let wakeLock = null;
   let backoffUntil = 0;
   let activeModel = '';
-  const queue = new C.OrderedQueue((res) => renderResult(res));
 
   // ── 화면 그리기 ──
   function applyI18n() {
@@ -139,7 +136,7 @@
     });
   }
 
-  function addBubble(it) {
+  function addBubble(it, anchor) {
     $('emptyHint').hidden = true;
     const stage = $('stage');
     const b = document.createElement('div');
@@ -169,7 +166,7 @@
       b.setAttribute('role', 'button');
       b.addEventListener('click', () => openWho(b));
     }
-    stage.append(b);
+    if (anchor && anchor.isConnected) stage.insertBefore(b, anchor); else stage.append(b);
     const all = stage.querySelectorAll('.bubble');
     if (all.length > 30) all[0].remove();
   }
@@ -192,12 +189,22 @@
     renderLegend();
   }
 
-  function renderResult(res) {
+  function renderResult(res, pendings) {
     res = { ...res, items: dedupe.filter(res.items) };
     book.update(res);
+    const anchor = (pendings || []).find((p) => p && p.isConnected) || null;
     res.items.forEach((it) => { if (it.kind === 'speech') seen.add(it.speaker); });
-    res.items.forEach(addBubble);
+    res.items.forEach((it) => addBubble(it, anchor));
+    (pendings || []).forEach((p) => p && p.remove());
+    markLatest();
     renderLegend();
+  }
+
+  // 가장 최근 (글자가 있는) 풍선 강조
+  function markLatest() {
+    const done = [...document.querySelectorAll('.bubble:not(.pending)')];
+    done.forEach((b) => b.classList.remove('latest'));
+    if (done.length) done[done.length - 1].classList.add('latest');
   }
 
   // 오래된 풍선은 흐려졌다가 사라짐
@@ -205,8 +212,10 @@
     const now = Date.now();
     document.querySelectorAll('.bubble').forEach((b) => {
       const age = (now - Number(b.dataset.t)) / 1000;
-      if (age > 120) b.remove();
-      else if (age > 110) b.classList.add('fading');
+      if (b.classList.contains('pending')) { if (age > 90) b.remove(); return; } // 응답이 끝내 안 온 대기 풍선 정리
+      if (age > 150) b.remove();
+      else if (age > 140) b.classList.add('fading');
+      else if (age > 90) b.classList.add('older');
       else if (age > 45) b.classList.add('old');
     });
   }, 2000);
@@ -331,6 +340,7 @@
     try {
       const embs = await embedWindows(pcm, wins);
       const turns = diarizer.turns(embs);
+      turns.forEach((t) => { if (!t.speaker) t.speaker = lastSpeaker || 1; }); // '모름'(짧은 소리)은 직전 사람으로 표시
       if (turns.length) lastSpeaker = turns[turns.length - 1].speaker;
       return turns.length ? turns : null;
     } catch (e) {
@@ -339,64 +349,145 @@
     }
   }
 
-  async function transcribe(seg, ticket, attempt, prepared) {
-    const pcm = prepared ? prepared.pcm : C.downsample(seg.samples, seg.rate, C.TARGET_RATE);
-    const turns = prepared ? prepared.turns : await diarize(pcm);
-    const b64 = C.bytesToBase64(C.encodeWav(pcm, C.TARGET_RATE));
+  // ── 말소리 → 자막 ──
+  // 무료 키 대응: 요청은 한 번에 1개만. 응답을 기다리는 동안 들어온 말은 모아 두었다가 한 번에 묶어서 보냄
+  // (요청 수가 줄어 분당 제한에 덜 걸리고, 밀려도 말한 순서 그대로 표시)
+  const jobs = [];          // 아직 보내지 않은 구간 [{pcm, sec, ph, turnsP}]
+  let busy = false;
+  let livePh = null;        // 말 시작 즉시 뜨는 '말하는 중' 풍선
+  const GAP = 0.35;         // 묶을 때 구간 사이에 넣는 무음(초)
+  const MAX_BATCH_SEC = 24; // 한 번에 묶는 최대 길이
+  const MAX_BACKLOG_SEC = 40;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
+
+  function makePending() {
+    $('emptyHint').hidden = true;
+    const b = document.createElement('div');
+    b.className = 'bubble pending';
+    b.dataset.t = String(Date.now());
+    const who = document.createElement('div'); who.className = 'who';
+    const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = '💬';
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = T('speaking');
+    who.append(badge, nm);
+    const main = document.createElement('div'); main.className = 'main';
+    const dots = document.createElement('span'); dots.className = 'dots';
+    dots.append(document.createElement('span'), document.createElement('span'), document.createElement('span'));
+    main.append(dots);
+    b.append(who, main);
+    $('stage').append(b);
+    return b;
+  }
+
+  function onSpeechStart() {
+    if (!livePh || !livePh.isConnected) livePh = makePending();
+  }
+
+  // 누가 말했는지 알게 되면 대기 풍선을 그 사람 색으로
+  function colorPending(ph, turns) {
+    if (!ph || !ph.isConnected || !turns || !turns.length) return;
+    const main = turns.reduce((a, t) => (t.end - t.start > a.end - a.start ? t : a), turns[0]);
+    const n = main.speaker;
+    ph.classList.add(`sp${n}`);
+    ph.querySelector('.badge').textContent = C.SHAPE_SYMBOL[C.SHAPES[n]] || '💬';
+    ph.querySelector('.nm').textContent = `${speakerName(n)} · ${T('wait')}`;
+  }
+
+  function dropJob(j) {
+    if (j.ph) j.ph.remove();
+    j.turnsP.then((t) => { if (t) diarizer.commit(t, t.map(() => false)); });
+  }
+
+  function onSegment(seg) {
+    const pcm = C.downsample(seg.samples, seg.rate, C.TARGET_RATE);
+    const ph = livePh && livePh.isConnected ? livePh : makePending();
+    livePh = null;
+    const job = { pcm, sec: pcm.length / C.TARGET_RATE, ph, turnsP: diarize(pcm) };
+    job.turnsP.then((t) => colorPending(ph, t));
+    jobs.push(job);
+    // 너무 밀리면 가장 오래된 말은 버림 (실시간성 유지)
+    let total = jobs.reduce((s, j) => s + j.sec, 0);
+    while (total > MAX_BACKLOG_SEC && jobs.length > 1) { const old = jobs.shift(); total -= old.sec; dropJob(old); }
+    drain();
+  }
+
+  function takeBatch(batch) {
+    let sec = batch.reduce((s, j) => s + j.sec + GAP, 0);
+    while (jobs.length && (batch.length === 0 || sec + jobs[0].sec <= MAX_BATCH_SEC)) {
+      const j = jobs.shift(); batch.push(j); sec += j.sec + GAP;
+    }
+    return batch;
+  }
+
+  async function drain() {
+    if (busy || !jobs.length) return;
+    busy = true;
     try {
-      const wait = backoffUntil - Date.now();
-      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      await sleep(backoffUntil - Date.now());
+      await sendBatch(takeBatch([]), 0);
+    } finally {
+      busy = false;
+      if (jobs.length) drain();
+    }
+  }
+
+  async function sendBatch(batch, attempt) {
+    const turnsList = await Promise.all(batch.map((j) => j.turnsP));
+    const useVoice = turnsList.every(Boolean);
+    // 구간들을 이어 붙이고, 사람별 시간 구간도 이어 붙인 시각으로 옮김
+    const SR = C.TARGET_RATE;
+    const gapN = Math.round(GAP * SR);
+    const pcm = new Float32Array(batch.reduce((s, j) => s + j.pcm.length, 0) + gapN * (batch.length - 1));
+    const allTurns = [], owner = [];
+    let off = 0;
+    batch.forEach((j, k) => {
+      pcm.set(j.pcm, off);
+      if (useVoice) turnsList[k].forEach((t, ti) => {
+        allTurns.push({ ...t, start: t.start + off / SR, end: t.end + off / SR });
+        owner.push({ k, ti });
+      });
+      off += j.pcm.length + gapN;
+    });
+    const b64 = C.bytesToBase64(C.encodeWav(pcm, SR));
+    const commitAll = (spoke) => batch.forEach((j, k) => {
+      if (turnsList[k]) diarizer.commit(turnsList[k], turnsList[k].map((t, ti) => spoke(k, ti)));
+    });
+    try {
       const o = opts();
-      if (turns) {
-        o.turns = turns.map((t) => ({ speaker: t.speaker, b64: C.bytesToBase64(C.encodeWav(SBDiarize.sliceTurn(pcm, t), C.TARGET_RATE)) }));
-        o.refs = [];
-      }
+      if (useVoice) { o.turns = allTurns; o.refs = []; }
       const json = await callGemini(C.buildRequest(b64, o));
-      const res = C.parseResult(json, turns);
-      if (turns) {
-        res.items.forEach((it) => { it.emb = it.turnIndex >= 0 ? turns[it.turnIndex].emb : null; });
-        diarizer.commit(turns, turns.map((t, i) => res.items.some((it) => it.kind === 'speech' && it.turnIndex === i)));
-        // 소음뿐이던 차례로 생긴 임시 사람은 지워졌으므로, 직전 사람 기억도 실제 말한 사람으로
+      const res = C.parseResult(json, useVoice ? allTurns : null);
+      if (useVoice) {
+        res.items.forEach((it) => { it.emb = it.turnIndex >= 0 ? allTurns[it.turnIndex].emb : null; });
+        commitAll((k, ti) => res.items.some((it) => it.kind === 'speech' && owner[it.turnIndex] && owner[it.turnIndex].k === k && owner[it.turnIndex].ti === ti));
         const spoke = res.items.filter((it) => it.kind === 'speech');
         if (spoke.length) lastSpeaker = spoke[spoke.length - 1].speaker;
+      } else {
+        refs.learn(res.items, pcm);
       }
-      debugLog.push({ t: Math.round(performance.now()), sec: Math.round(seg.seconds * 10) / 10, mode: turns ? 'voice' : 'gemini',
-        turns: turns ? turns.map((x) => `${x.speaker}@${x.start.toFixed(1)}-${x.end.toFixed(1)}`) : [], items: res.items.map((i) => `${i.speaker}:${i.text}`) });
+      debugLog.push({ t: Math.round(performance.now()), sec: Math.round((pcm.length / SR) * 10) / 10, clips: batch.length, mode: useVoice ? 'voice' : 'gemini',
+        turns: useVoice ? allTurns.map((x) => `${x.speaker}@${x.start.toFixed(1)}-${x.end.toFixed(1)}`) : [], items: res.items.map((i) => `${i.speaker}:${i.text}`) });
       if (debugLog.length > 60) debugLog.shift();
-      if (!turns) refs.learn(res.items, pcm);
-      queue.resolve(ticket, res);
+      renderResult(res, batch.map((j) => j.ph));
       if (!$('notice').classList.contains('err')) notice('', false);
     } catch (e) {
       if (e.kind === 'key') {
-        queue.resolve(ticket, null);
+        commitAll(() => false);
+        batch.forEach((j) => j.ph && j.ph.remove());
         notice(T('keyBad'), true);
         stop();
         openSettings();
         return;
       }
-      if ((e.kind === 'quota' || e.kind === 'net') && attempt < 2) {
-        backoffUntil = Date.now() + 4000 * (attempt + 1);
+      if ((e.kind === 'quota' || e.kind === 'net') && attempt < 3) {
+        backoffUntil = Date.now() + 5000 * (attempt + 1);
         notice(T(e.kind === 'quota' ? 'quota' : 'netErr'), false, 6000);
-        return transcribe(seg, ticket, attempt + 1, { pcm, turns });
+        await sleep(backoffUntil - Date.now());
+        return sendBatch(takeBatch(batch), attempt + 1); // 기다리는 동안 들어온 말도 함께
       }
-      if (turns) diarizer.commit(turns, turns.map(() => false)); // 실패한 구간의 임시 사람은 정리
-      queue.resolve(ticket, null);
+      commitAll(() => false);
+      batch.forEach((j) => j.ph && j.ph.remove());
       notice(T('netErr'), true, 6000);
     }
-  }
-
-  function pump() {
-    while (inflight < 2 && waiting.length) {
-      const job = waiting.shift();
-      inflight++;
-      transcribe(job.seg, job.ticket, 0, null).finally(() => { inflight--; pump(); });
-    }
-  }
-
-  function onSegment(seg) {
-    if (waiting.length > 4) queue.resolve(waiting.shift().ticket, null); // 밀리면 가장 오래된 구간 버림
-    waiting.push({ seg, ticket: queue.ticket() });
-    pump();
   }
 
   // ── 마이크 ──
@@ -416,7 +507,7 @@
     await ctx.audioWorklet.addModule('worklet.js');
     const src = ctx.createMediaStreamSource(stream);
     const node = new AudioWorkletNode(ctx, 'sb-capture');
-    const seg = new C.Segmenter({ sampleRate: ctx.sampleRate, sensitivity: S.sens, onSegment });
+    const seg = new C.Segmenter({ sampleRate: ctx.sampleRate, sensitivity: S.sens, onSegment, onSpeechStart, silenceEnd: 0.6, maxSeconds: 6 });
     node.port.onmessage = (ev) => seg.push(ev.data);
     src.connect(node);
     // 일부 브라우저는 출력에 연결돼야 처리하므로 무음으로 연결
@@ -433,6 +524,7 @@
   function stop() {
     if (!audio) return;
     try { audio.seg.flush(); } catch (e) { /* 무시 */ }
+    if (livePh) { livePh.remove(); livePh = null; }
     audio.stream.getTracks().forEach((t) => t.stop());
     audio.ctx.close();
     audio = null;
@@ -446,6 +538,8 @@
   function meter() {
     if (!audio) return;
     const lv = Math.min(1, audio.seg.level / 0.08);
+    // 소음·너무 짧은 소리로 뜬 '말하는 중' 풍선은 곧 치움
+    if (livePh && !audio.seg._seg && Date.now() - Number(livePh.dataset.t) > 1500) { livePh.remove(); livePh = null; }
     $('levelRing').style.transform = `scale(${1 + lv * 0.25})`;
     requestAnimationFrame(meter);
   }
@@ -481,7 +575,7 @@
   function clearAll() {
     document.querySelectorAll('.bubble').forEach((b) => b.remove());
     $('emptyHint').hidden = false;
-    book.reset(); refs.reset(); dedupe.reset(); diarizer.reset(); lastSpeaker = 0; seen.clear(); Object.keys(names).forEach((k) => delete names[k]);
+    book.reset(); refs.reset(); dedupe.reset(); diarizer.reset(); lastSpeaker = 0; seen.clear(); jobs.length = 0; livePh = null; Object.keys(names).forEach((k) => delete names[k]);
     renderLegend();
   }
 

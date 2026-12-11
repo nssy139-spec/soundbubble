@@ -71,6 +71,7 @@
       const o = opts || {};
       this.rate = o.sampleRate || 48000;
       this.onSegment = o.onSegment || function () {};
+      this.onSpeechStart = o.onSpeechStart || null;
       this.sensitivity = o.sensitivity == null ? 0.5 : o.sensitivity; // 0(둔감)~1(민감)
       this.maxSeconds = o.maxSeconds || 7;
       this.minSpeechSeconds = o.minSpeechSeconds || 0.35;
@@ -127,6 +128,7 @@
         while (this._pre.length * blockSec > this.preRoll) this._pre.shift();
         if (speech) {
           this._seg = { blocks: this._pre.slice(), speechSec: blockSec, silenceSec: 0 };
+          if (this.onSpeechStart) this.onSpeechStart();   // 말 시작 즉시 알림 → '말하는 중' 풍선
           this._pre = [];
         }
         return;
@@ -262,7 +264,9 @@
             end: { type: 'NUMBER' },
             turn: { type: 'INTEGER' },
           },
-          required: ['speaker', 'kind', 'text'],
+          // 번역을 빼먹지 않도록 필수 + 순서 지정 (실험: 번역 누락 6/12 → 0/18)
+          required: ['turn', 'start', 'kind', 'lang', 'text', 'translation', 'speaker'],
+          propertyOrdering: ['turn', 'start', 'kind', 'lang', 'text', 'translation', 'alert', 'alert_reason', 'speaker', 'end'],
         },
       },
     },
@@ -302,17 +306,19 @@
   /** 차례(turn) 모드: 사람 구분은 휴대폰의 화자 인식 모델이 이미 끝냈고, Gemini는 받아쓰기·번역만 */
   function buildTurnPrompt(opts) {
     const target = opts.targetName || 'English';
-    const n = (opts.turns || []).length;
+    const turns = opts.turns || [];
     const spoken = opts.spokenName ? `Most people around probably speak ${opts.spokenName}, but other languages may appear.` : 'Detect the spoken language(s) automatically.';
+    const ranges = turns.map((t, i) => `- TURN ${i + 1}: ${t.start.toFixed(1)}s – ${t.end.toFixed(1)}s`).join('\n');
     return [
       'You are the live caption engine of an app for deaf / hard-of-hearing people and travelers.',
-      `Below are ${n} consecutive audio TURN${n > 1 ? 's' : ''} recorded by a phone microphone in a real place. Speaker identity is already handled by the app — do not guess speakers.`,
+      'The audio was recorded by a phone microphone in a real place. The app has already split it by voice into these time ranges (TURNs) — do not guess speakers yourself:',
+      ranges,
       '',
-      'Do this for every TURN:',
-      '1. Transcribe every clearly intelligible sentence verbatim in its ORIGINAL language. "text" must be exactly what was said, in the language it was said in — never translate "text".',
+      'Do this:',
+      '1. Transcribe every clearly intelligible sentence in the whole audio verbatim in its ORIGINAL language. "text" must be exactly what was said, in the language it was said in — never translate "text".',
       '   Precision over recall: if you are not confident what was said, omit it. Never turn noise, horns, music or breathing into words. Caption only what is audible; do not continue or guess the conversation.',
-      '2. "turn": the TURN number the sentence belongs to (1-based). "speaker": 1 (ignored).',
-      `3. Translation: if the sentence is not in ${target}, put a natural ${target} translation in "translation"; otherwise "translation": "".`,
+      '2. "start": the second at which the sentence starts. "turn": the TURN whose time range contains that start (1-based). "speaker": 1 (ignored).',
+      `3. Translation is REQUIRED: for EVERY sentence that is not in ${target}, "translation" must contain a natural ${target} translation (never leave it empty and never copy the original). Only sentences already in ${target} get "translation": "".`,
       `4. Important non-speech sounds (siren, car horn, alarm, doorbell/knock, dog barking, baby crying, glass breaking, shouting, announcement chime) → kind "sound", speaker 0, text = very short description in ${target}. Only report a sound you can clearly identify; steady hiss, hum, rumble, crowd murmur, music and background noise are NOT sounds to report (never call noise an alarm).`,
       `5. "alert": true ONLY when the words themselves clearly say the listener is in danger or being cheated (e.g. "he is ripping you off", "watch out", "thief", "fire", a threat) or for emergency sounds (siren, alarm, glass breaking). A price, a greeting, "hey" or a raised voice alone is NOT an alert. "alert_reason": one short sentence in ${target}.`,
       '6. "lang": BCP-47 code (e.g. ko, en, ja). Keep items in spoken order. If nothing is intelligible return "items": [].',
@@ -323,11 +329,11 @@
 
   function buildRequest(wavBase64, opts) {
     if (opts && Array.isArray(opts.turns) && opts.turns.length) {
-      const parts = [{ text: buildTurnPrompt(opts) }];
-      opts.turns.forEach((t, i) => {
-        parts.push({ text: `TURN ${i + 1}:` });
-        parts.push({ inline_data: { mime_type: 'audio/wav', data: t.b64 } });
-      });
+      // 소리는 자르지 않고 통째로 (잘게 자르면 Gemini가 못 알아듣는 문제 확인) + 사람별 시간 구간만 알려줌
+      const parts = [
+        { text: buildTurnPrompt(opts) },
+        { inline_data: { mime_type: 'audio/wav', data: wavBase64 } },
+      ];
       return {
         contents: [{ role: 'user', parts }],
         generationConfig: { responseMimeType: 'application/json', responseSchema: RESPONSE_SCHEMA, maxOutputTokens: 2048 },
@@ -374,6 +380,22 @@
     return null;
   }
 
+  /** 문장이 어느 차례(사람)인지: Gemini가 고른 turn 번호 우선, 없거나 이상하면 시작 시각으로 */
+  function pickTurn(turns, it) {
+    const n = Number(it && it.turn);
+    if (Number.isInteger(n) && n >= 1 && n <= turns.length) return n - 1;
+    const st = Number(it && it.start);
+    if (Number.isFinite(st)) {
+      let best = 0, dist = Infinity;
+      turns.forEach((t, i) => {
+        const d = st < t.start ? t.start - st : st > t.end ? st - t.end : 0;
+        if (d < dist) { dist = d; best = i; }
+      });
+      return best;
+    }
+    return 0;
+  }
+
   /** Gemini 응답 → 화면에 띄울 풍선 목록 (잘못된 값은 걸러냄) */
   function parseResult(apiJson, turns) {
     const parts = (((apiJson || {}).candidates || [])[0] || {}).content;
@@ -385,7 +407,7 @@
         let speaker = kind === 'sound' ? 0 : clampSpeaker(it.speaker || 1) || 1;
         let turnIndex = -1;
         if (turns && turns.length) { // 차례 모드: 사람 번호는 화자 인식 모델이 정한 값
-          turnIndex = Math.min(turns.length - 1, Math.max(0, (Number(it && it.turn) || 1) - 1));
+          turnIndex = pickTurn(turns, it);
           if (kind === 'speech') speaker = clampSpeaker(turns[turnIndex].speaker) || 4;
         }
         const t = cleanText(it && it.text);
@@ -408,7 +430,8 @@
     const speakers = (Array.isArray(data.speakers) ? data.speakers : [])
       .filter((s) => s && s.voice != null)
       .map((s) => ({ id: clampSpeaker(s.id), voice: String(s.voice) }));
-    return { items, speakers };
+    // 차례 모드에선 사람 구분을 휴대폰 모델이 하므로 Gemini의 목소리 설명은 쓰지 않음
+    return { items, speakers: turns && turns.length ? [] : speakers };
   }
 
   function apiUrl(model, key) {
@@ -433,6 +456,6 @@
   return {
     TARGET_RATE, SHAPES, SHAPE_SYMBOL, RESPONSE_SCHEMA,
     downsample, encodeWav, bytesToBase64, rms, Segmenter, SpeakerBook, VoiceRefs, clampSpeaker,
-    buildPrompt, buildTurnPrompt, buildRequest, parseResult, extractJson, apiUrl, OrderedQueue, cleanText, Dedupe, similarity,
+    buildPrompt, buildTurnPrompt, buildRequest, parseResult, pickTurn, extractJson, apiUrl, OrderedQueue, cleanText, Dedupe, similarity,
   };
 });
